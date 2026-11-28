@@ -1495,6 +1495,7 @@ impl LuauScript {
             let mut child = launch
                 .spawn()
                 .map_err(|e| mlua::Error::runtime(format!("cannot run '{command}': {e}")))?;
+            crate::platform::tie_to_us(&child);
             // Kept open: the first text goes now, the rest with `write`.
             let kept = if open {
                 // Its own writer: neither this first text nor any later one waits for it to read.

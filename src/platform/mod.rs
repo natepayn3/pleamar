@@ -16,8 +16,6 @@
 //! system doesn't have, it says it doesn't have, and the scene decides what to do without it.
 
 use crate::scene::{Surface, ToRender};
-#[cfg(not(target_os = "linux"))]
-use std::sync::mpsc::Sender;
 
 /// A piece of system data, shaped like JSON: it's what a service tells
 /// the logic, which receives it as a table.
@@ -558,7 +556,8 @@ pub fn provide_layer_hooks(h: LayerHooks) {
 }
 
 /// That a process we launch does not outlive us, not even if we're killed
-/// forcibly. On Linux we ask the kernel; on Windows it will be a Job Object.
+/// forcibly. On Linux we ask the kernel, here; on Windows it is a Job Object, which
+/// takes the process once it exists: `tie_to_us`, right after it is started.
 pub fn die_with_parent(command: &mut std::process::Command) {
     #[cfg(target_os = "linux")]
     {
@@ -572,6 +571,40 @@ pub fn die_with_parent(command: &mut std::process::Command) {
         }
     }
     let _ = command;
+}
+
+/// Windows' half of `die_with_parent`: the process just started goes into a Job Object
+/// that ends whatever is in it when its last handle closes, and only this process holds
+/// it (not inherited), so it closes when we end, however we end. What the program starts
+/// itself goes into the job with it; a daemon it means to leave running starts it with
+/// `CREATE_BREAKAWAY_FROM_JOB`, which the job allows. (What the program starts in the
+/// instant before it is put in the job is not in it: the system offers no stable way to
+/// start a process inside a job from Rust's `Command`.) Elsewhere, nothing.
+pub fn tie_to_us(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        // The handle, as a number: a raw pointer is not `Sync`, and it is never closed.
+        static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let job = *JOB.get_or_init(|| unsafe {
+            // SAFETY: a new job with no name and default security, and its limits set through
+            // a struct of the size the call is told.
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), std::mem::size_of_val(&limits) as u32);
+            job as usize
+        });
+        // SAFETY: the job lives as long as the process, and the child's handle as long as `child`.
+        if job != 0 && unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _) } == 0 {
+            eprintln!("logic  · a program started could not be tied to pleamar: it may outlive it ({})", std::io::Error::last_os_error());
+        }
+    }
+    let _ = child;
 }
 
 /// A scene whose input is not a terminal (started by a session, its input
@@ -607,6 +640,15 @@ pub fn apart(command: &mut std::process::Command) {
         // A process group of its own, not a session: `pre_exec` (what `setsid` needs) makes Rust fork the whole scene instead of
         // `posix_spawn`ing, and forking a scene that holds a gigabyte stalls every thread in it, the painting one too.
         command.process_group(0);
+    }
+    // A program of the console (a script's interpreter, a daemon) started from a scene,
+    // which has no console, gets a console window of its own, on screen for as long as it
+    // runs. Without one, as on the other systems.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     let _ = command;
 }
@@ -1836,13 +1878,11 @@ pub fn session_display() -> Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>> {
     None
 }
 
-/// No platform yet: the core compiles —it's the guard that it stays
-/// portable— but there's nowhere to paint.
+/// Elsewhere (Windows, macOS), the scene's windows are the system's own, through winit.
 #[cfg(not(target_os = "linux"))]
-pub fn run_event_loop(_: Vec<Surface>, _: u32, _: wgpu::Instance, _: Sender<ToRender>) {
-    eprintln!("pleamar cannot put windows on this system yet: its src/platform/ is missing");
-    std::process::exit(1);
-}
+mod winit;
+#[cfg(not(target_os = "linux"))]
+pub use self::winit::run_event_loop;
 
 /// Where an icon's file is, by its name.
 #[cfg(target_os = "linux")]

@@ -4504,7 +4504,9 @@ impl Gpu {
         // Vulkan: they do not need it. `PLEAMAR_BACKEND=gl` forces it,
         // `PLEAMAR_BACKEND=vulkan` never. (prehonor's idea, pleamar-wm issue 2.)
         let backend = std::env::var("PLEAMAR_BACKEND").unwrap_or_default();
-        let lacks = primary.as_ref().is_none_or(|a| a.get_info().backend == wgpu::Backend::Vulkan && !a.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF));
+        // Elsewhere there are no other programs' buffers to read (no dmabuf, no compositor of
+        // ours): a film there took OpenGL for nothing, and wgpu's OpenGL on Windows stalled.
+        let lacks = cfg!(target_os = "linux") && primary.as_ref().is_none_or(|a| a.get_info().backend == wgpu::Backend::Vulkan && !a.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF));
         let gl = first.is_none() && backend != "vulkan" && (backend == "gl" || lacks);
         // (Its instance is kept with the device: dropped, its context went
         // with it, and the device was lost before it was made.)

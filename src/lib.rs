@@ -511,6 +511,17 @@ fn malloc_arenas() {
     }
 }
 
+/// Whether this Windows is Wine, which says so with a function of its own in `ntdll`.
+#[cfg(windows)]
+fn under_wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    // SAFETY: ntdll is in every process, and both calls only look a name up.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    }
+}
+
 /// The same, with the options given instead of the command line's.
 /// What the scene's surfaces are drawn with: Vulkan (Metal, DirectX 12) where there
 /// is a driver for it; where there is none —a card without a Vulkan driver, a
@@ -531,6 +542,28 @@ fn graphics_instance(flags: wgpu::InstanceFlags) -> wgpu::Instance {
     if backend == "gl" {
         println!("render · OpenGL, as PLEAMAR_BACKEND asks");
         return made(wgpu::Backends::GL);
+    }
+    // Off Linux wgpu's own `WGPU_BACKEND` (dx12, vulkan, metal, gl) says which, and on Windows
+    // DirectX 12 goes first, the system's own: Vulkan only where no card has it, or where
+    // `PLEAMAR_BACKEND=vulkan` asks. Under Wine too: its shader compiler for DirectX 12
+    // cannot build pleamar's effects (arrays of textures, shader model 5.1), and the
+    // render fell on its first frame. (On Linux the choice stays as it was: Vulkan, then OpenGL.)
+    #[cfg(not(target_os = "linux"))]
+    if let Some(asked) = wgpu::Backends::from_env() {
+        println!("render · {asked:?}, as WGPU_BACKEND asks");
+        return made(asked);
+    }
+    #[cfg(windows)]
+    if backend != "vulkan" && !under_wine() {
+        let dx12 = made(wgpu::Backends::DX12);
+        if !pollster::block_on(dx12.enumerate_adapters(wgpu::Backends::DX12)).is_empty() {
+            return dx12;
+        }
+        println!("render · no card answers on DirectX 12: Vulkan");
+    }
+    #[cfg(windows)]
+    if backend == "vulkan" {
+        return made(wgpu::Backends::VULKAN);
     }
     let primary = made(wgpu::Backends::PRIMARY);
     if backend == "vulkan" || !pollster::block_on(primary.enumerate_adapters(wgpu::Backends::PRIMARY)).is_empty() {
@@ -1052,6 +1085,24 @@ fn leave(code: i32) -> ! {
     // SAFETY: _exit ends the process at once; what had to be done before is done above.
     unsafe {
         libc::_exit(code)
+    }
+    // Windows' own way out (`ExitProcess`, what `exit` does) stops the other threads where
+    // they are and then runs every library's detach handler: one that waits for a lock a
+    // stopped thread held never returns. Seen with OpenGL under Wine: a render that
+    // panicked with a pipelines thread stuck in the driver left a process that never ended.
+    // C's own buffers are written out first (Luau's `print` writes through them), then
+    // the process ends as `_exit` ends it on Unix.
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn fflush(stream: *mut std::ffi::c_void) -> i32;
+        }
+        // SAFETY: fflush(NULL) flushes every open C stream; TerminateProcess on our own
+        // process does not return.
+        unsafe {
+            fflush(std::ptr::null_mut());
+            windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), code as u32);
+        }
     }
     #[cfg(not(unix))]
     std::process::exit(code)

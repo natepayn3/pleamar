@@ -45,6 +45,18 @@ alacritty_terminal = "0.26"
 [target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
 libc = "0.2"
 
+# Off Linux, pleamar's own windows are winit's (src/platform/winit.rs): Win32 on
+# Windows and AppKit on macOS, from the same code. The keys are named as xkb names
+# them, as they are on Linux, with the same table Linux reaches through its toolkit.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+xkeysym = "0.2"
+
+# The Job Object that takes the programs a scene starts down with it (`tie_to_us`), and
+# leaving without the libraries' exit handlers (`leave`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+
 # What belongs to each system, only on that system. The core depends on none of this.
 [target.'cfg(target_os = "linux")'.dependencies]
 accesskit = { version = "0.25", optional = true }

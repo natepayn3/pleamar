@@ -394,6 +394,14 @@ impl Typesetter {
     }
 
     pub(crate) fn lay_out(&mut self, c: &LayoutKey) -> Layout {
+        // Not one font, neither the system's nor the scene's (a bare Windows under Wine has
+        // none): cosmic-text cannot shape a letter and panics. The texts are left unwritten,
+        // said once, and the rest of the scene goes on.
+        if self.fonts.db().is_empty() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("text   · there is no font here, neither the system's nor the scene's: the texts are not written"));
+            return Layout { glyphs: Vec::new(), size: (0.0, 0.0), cursors: Vec::new(), lines: Vec::new(), tables: Vec::new() };
+        }
         let m = self.lay_out_once(c);
         // `lines: n` counts the whole text's lines. cosmic-text cuts each paragraph at n on
         // its own, so a text with line breaks showed all of its paragraphs and ran out of

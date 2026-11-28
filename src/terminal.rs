@@ -809,7 +809,12 @@ fn open_link(link: &str) {
     #[cfg(target_os = "macos")]
     let opened = std::process::Command::new("open").arg(link).status();
     #[cfg(target_os = "windows")]
-    let opened = std::process::Command::new("cmd").args(["/C", "start", "", link]).status();
+    let opened = {
+        // `cmd` is a console program: without this, its window flashes on screen.
+        let mut cmd = std::process::Command::new("cmd");
+        crate::platform::apart(&mut cmd);
+        cmd.args(["/C", "start", "", link]).status()
+    };
     if let Err(e) = opened {
         eprintln!("terminal · could not open {link}: {e}");
     }
