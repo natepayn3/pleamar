@@ -611,6 +611,14 @@ pub fn run_with(options: Vec<String>) {
         }));
     }
     let (to_logic, from_logic) = channel();
+    // The card is made from here on, while the scene is read and its first surface asked for
+    // (`gpu::Early`). Without wgpu's checks: in a bar that repaints 60 times a second, what is
+    // saved per frame shows in the power draw. To debug, `PLEAMAR_VALIDATE=1`.
+    let mut flags = wgpu::InstanceFlags::empty();
+    if std::env::var_os("PLEAMAR_VALIDATE").is_some() {
+        flags = wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
+    }
+    let early = gpu::Early::start(start_time, move || graphics_instance(flags));
     let mut script: Box<dyn logic::Script> = match a.scene.as_str() {
         "marea" => Box::<scenes::marea::Marea>::default(),
         "island" => Box::<scenes::island::Island>::default(),
@@ -653,13 +661,8 @@ pub fn run_with(options: Vec<String>) {
     // The text and image workshop. The first thing it does is read the system's
     // fonts, which is the slowest part of the startup: let it get going.
     let letters = text::Texts::open(to_render.clone());
-    // Without wgpu's checks: in a bar that repaints 60 times a second, what is
-    // saved per frame shows in the power draw. To debug, `PLEAMAR_VALIDATE=1`.
-    let mut flags = wgpu::InstanceFlags::empty();
-    if std::env::var_os("PLEAMAR_VALIDATE").is_some() {
-        flags = wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
-    }
-    let instance = graphics_instance(flags);
+    let instance = early.instance();
+    early.wants(gpu::Wants::of(&scene));
     // A copy for a list of monitors (#150) starts on none: the render says where, once it knows
     // which monitor is which, and it never shows a moment where the list does not name it.
     let wanted: Vec<_> = scene.surfaces.iter().map(|s| match s.on_list {
@@ -700,7 +703,7 @@ pub fn run_with(options: Vec<String>) {
     let to_logic_for_commands = to_logic.clone();
     let render = {
         let blocked = blocked.clone();
-        let op = render::Options { hud: a.hud, naive: a.naive, reduced_motion: a.reduced, no_vsync: a.no_vsync, trace: a.record.clone(), start_time, to_self: to_render.clone() };
+        let op = render::Options { hud: a.hud, naive: a.naive, reduced_motion: a.reduced, no_vsync: a.no_vsync, trace: a.record.clone(), start_time, to_self: to_render.clone(), early: Some(early) };
         let instance = instance.clone();
         std::thread::Builder::new()
             .name("render".into())

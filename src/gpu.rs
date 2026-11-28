@@ -4136,6 +4136,8 @@ pub struct Gpu {
     /// The picture the lenses bend instead of a capture (`lens = image "file"`), and whether `pipeline` was built for it.
     lens_image: std::cell::RefCell<Option<crate::lens::FixedSource>>,
     built_for_image: bool,
+    /// Whether `pipeline` was built with the glass's code (`Wants`).
+    built_for_glass: bool,
     /// Where the versions of the pictures start: a new file must not repeat the numbers of the one before.
     lens_epoch: u64,
     shapes_buffer: wgpu::Buffer,
@@ -4366,8 +4368,161 @@ struct Made {
     blur: crate::blur::Built,
     /// Why the effects cannot be had here, if the card refused them.
     effects_refused: Option<String>,
+    /// Why the scene's own shaders are not in `shapes`, if the card refused them: pleamar's alone are.
+    shaders_refused: Option<String>,
+    /// What they were built for.
+    wants: Wants,
     /// For `PLEAMAR_TIMING`: the device, the shapes' pipelines and the effects' (side by side), and both.
     ms: (f32, f32, f32, f32),
+}
+
+/// What a scene asks of pleamar's pipelines: its own shaders (as `shaders::generate` writes
+/// them), whether its lenses bend a picture (`lens = image`), whether it has glass at all
+/// (`ANY_GLASS` in `shape.wgsl`), and its blur. The card's first pipelines are built for them.
+/// Built for pleamar's shader alone, as they were, a scene with a shader of its own had the
+/// whole shader compiled again before its first frame (`set_shaders`): on a cold start (no
+/// driver cache) that was ola's 0.64 s of 1.8 on a RTX 2060, and 0.94 s of 2.8 on an Iris Xe
+/// with DirectX 12.
+#[derive(Clone)]
+pub struct Wants {
+    code: String,
+    picture: bool,
+    glass: bool,
+    blur: Option<crate::blur::Plan>,
+}
+
+impl Wants {
+    pub fn of(scene: &Scene) -> Wants {
+        // A body is glass only if the scene says so where it paints it (`glass_spec`): without
+        // one anywhere, every body's glass is 0 and nothing reaches the lens's code.
+        let glass = scene.instrs.iter().any(|i| matches!(i, Instr::Fill { glass_spec: Some(_), .. } | Instr::Solid { glass_spec: Some(_), .. }));
+        Wants { code: crate::shaders::generate(&scene.shaders), picture: scene.lens_image.is_some(), glass, blur: scene.blur.clone() }
+    }
+
+    /// pleamar's shader alone, with all it can paint, and the default blur.
+    pub fn nothing() -> Wants {
+        Wants { code: crate::shaders::generate(&[]), picture: false, glass: true, blur: None }
+    }
+}
+
+/// Whether someone asked for a card (`PLEAMAR_GPU`), and the preference it gives: `high` asks
+/// for the fast card (a laptop's discrete one) instead of the frugal one.
+fn asked_card() -> (Option<String>, wgpu::PowerPreference) {
+    let asked = std::env::var("PLEAMAR_GPU").ok();
+    let preference = match asked.as_deref() {
+        Some("high") => wgpu::PowerPreference::HighPerformance,
+        _ => wgpu::PowerPreference::LowPower,
+    };
+    (asked, preference)
+}
+
+/// The card the compositor paints with, if it has said which and it can show on the surface.
+fn compositors_card(instance: &wgpu::Instance, surface: &wgpu::Surface<'static>) -> Option<wgpu::Adapter> {
+    let bus = COMPOSITOR_CARD.get()?;
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY)).into_iter().find(|a| a.get_info().device_pci_bus_id == *bus && a.is_surface_supported(surface))
+}
+
+/// Whether a render with no surface paints on OpenGL instead of that card (see `Gpu::for_scene`).
+/// Elsewhere than on Linux there are no other programs' buffers to read (no dmabuf, no
+/// compositor of ours): a film there took OpenGL for nothing, and wgpu's OpenGL on Windows stalled.
+fn wants_gl(backend: &str, card: Option<&wgpu::Adapter>) -> bool {
+    let lacks = cfg!(target_os = "linux") && card.is_none_or(|a| a.get_info().backend == wgpu::Backend::Vulkan && !a.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF));
+    backend != "vulkan" && (backend == "gl" || lacks)
+}
+
+/// The card made while the program starts, before any surface has arrived. Until the first
+/// surface a start had nothing for the card to do: the scene was compiled (ola's, 0.12 s), the
+/// compositor answered its first questions (0.09 s more on Linux; on Windows the window was made:
+/// 0.48 s from the start to its surface on an Iris Xe), and only then were the device and every
+/// pipeline made, one after the other. Now a thread of its own makes the graphics instance, the
+/// device, and the pipelines once the compiled scene says what it wants (`Early::wants`), all
+/// meanwhile; the first surface takes them if they fit it (`EarlyCard::fits`), and if not a card
+/// is made for it as before. Ola's first frame came 0.12 s sooner on a RTX 2060, warm or cold.
+/// (There NVIDIA's driver holds the surface back while the device is being made, so a scene
+/// with little to compile gains nothing; nor is it slower.)
+pub struct Early {
+    instance: std::sync::mpsc::Receiver<wgpu::Instance>,
+    wants: std::sync::mpsc::Sender<Wants>,
+    card: std::thread::JoinHandle<Option<EarlyCard>>,
+}
+
+/// What `Early` made, and for `PLEAMAR_TIMING` how long choosing the card took and when it was ready.
+struct EarlyCard {
+    adapter: wgpu::Adapter,
+    made: Made,
+    chosen_ms: f32,
+    ready_ms: f32,
+}
+
+impl Early {
+    /// Starts it with what makes the graphics instance; `start` is when the program started.
+    pub fn start(start: std::time::Instant, instance: impl FnOnce() -> wgpu::Instance + Send + 'static) -> Early {
+        let (give, given) = std::sync::mpsc::channel();
+        let (wants, wanted) = std::sync::mpsc::channel::<Wants>();
+        let work = move || -> Option<EarlyCard> {
+            let instance = instance();
+            let _ = give.send(instance.clone());
+            let t = std::time::Instant::now();
+            // The card a surface would be given (see `for_scene`): without one, the best of all
+            // by the preference is the best of those that can show on it, when it can.
+            let (_, power_preference) = asked_card();
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: None, power_preference, ..Default::default() })).ok()?;
+            // OpenGL's card goes with its display, and it is made as always when a surface is there.
+            if adapter.get_info().backend == wgpu::Backend::Gl {
+                return None;
+            }
+            let chosen_ms = t.elapsed().as_secs_f32() * 1000.0;
+            let (device, queue, device_ms) = Gpu::device_on(&adapter).ok()?;
+            let wants = wanted.recv().ok()?;
+            // Painted in the format a surface is first asked for, and checked against it.
+            let made = Gpu::made_on(device, queue, device_ms, surface_format(&adapter, None), &wants).ok()?;
+            Some(EarlyCard { adapter, made, chosen_ms, ready_ms: start.elapsed().as_secs_f32() * 1000.0 })
+        };
+        let card = std::thread::Builder::new().name("pleamar card".into()).stack_size(16 << 20).spawn(work).expect("a thread to make the card on");
+        Early { instance: given, wants, card }
+    }
+
+    /// The graphics instance, once made (a few tens of milliseconds into the start).
+    pub fn instance(&self) -> wgpu::Instance {
+        self.instance.recv().expect("the graphics instance, made on the card's thread")
+    }
+
+    /// What the scene wants of the pipelines: they are built once this is said.
+    pub fn wants(&self, wants: Wants) {
+        let _ = self.wants.send(wants);
+    }
+
+    /// The card, waited for if it is still being made; none if it could not be.
+    fn take(self) -> Option<EarlyCard> {
+        drop(self.wants);
+        self.card.join().ok().flatten()
+    }
+}
+
+impl EarlyCard {
+    /// Whether it is the card `for_scene` would choose for the first surface (none: a film, a monitor
+    /// driven directly), and the format, alpha and present mode it would paint there; why not, if not.
+    fn fits(&self, instance: &wgpu::Instance, first: Option<&wgpu::Surface<'static>>) -> Result<(wgpu::TextureFormat, wgpu::CompositeAlphaMode, Option<wgpu::PresentMode>), String> {
+        let Some(surface) = first else {
+            if wants_gl(&std::env::var("PLEAMAR_BACKEND").unwrap_or_default(), Some(&self.adapter)) {
+                return Err("without a surface, this card paints on OpenGL".into());
+            }
+            return Ok(surface_format(&self.adapter, None));
+        };
+        if !self.adapter.is_surface_supported(surface) {
+            return Err("it cannot show on it".into());
+        }
+        if asked_card().0.is_none() {
+            if let Some(theirs) = compositors_card(instance, surface).filter(|c| c.get_info().device_pci_bus_id != self.adapter.get_info().device_pci_bus_id) {
+                return Err(format!("the compositor paints on {}", theirs.get_info().name));
+            }
+        }
+        let painted = surface_format(&self.adapter, first);
+        if painted.0 != self.made.format {
+            return Err(format!("it is painted in {:?}", painted.0));
+        }
+        Ok(painted)
+    }
 }
 
 /// The format a surface is painted in, how its alpha goes, and a present mode that does not wait.
@@ -4480,17 +4635,33 @@ impl Gpu {
     /// able to show on it. Without —a monitor driven by the platform itself—,
     /// the card is whatever there is.
     pub fn new(instance: &wgpu::Instance, first: Option<&wgpu::Surface<'static>>) -> Result<Gpu, NotYet> {
+        Self::for_scene(instance, first, &Wants::nothing(), None)
+    }
+
+    /// The same, with the pipelines built for what the scene asks (`Wants`); and the card made
+    /// while the program started (`Early`), if there is one and it fits the first surface.
+    pub fn for_scene(instance: &wgpu::Instance, first: Option<&wgpu::Surface<'static>>, wants: &Wants, early: Option<Early>) -> Result<Gpu, NotYet> {
         let t_start = std::time::Instant::now();
-        // `PLEAMAR_GPU=high` asks for the fast card (a laptop's discrete one) instead of the frugal one.
-        let asked = std::env::var("PLEAMAR_GPU").ok();
-        let power_preference = match asked.as_deref() {
-            Some("high") => wgpu::PowerPreference::HighPerformance,
-            _ => wgpu::PowerPreference::LowPower,
-        };
+        if let Some(card) = early.and_then(Early::take) {
+            let waited = t_start.elapsed();
+            match card.fits(instance, first) {
+                Ok((_, alpha, non_blocking)) => {
+                    let EarlyCard { adapter, made, chosen_ms, ready_ms } = card;
+                    if timing_enabled() {
+                        let (device_ms, shapes_ms, effects_ms, both_ms) = made.ms;
+                        println!(
+                            "timing · the card made while starting, ready {ready_ms:.0} ms after starting ({:.0} ms waited for here): card chosen {chosen_ms:.0} · device {device_ms:.0} · pipelines {both_ms:.0} (shapes' {shapes_ms:.0} and effects' {effects_ms:.0}, side by side)",
+                            waited.as_secs_f32() * 1000.0,
+                        );
+                    }
+                    return Ok(Self::finish(adapter, Made { alpha, non_blocking, ..made }, None, first));
+                }
+                Err(why) => println!("render · the card made while starting does not fit the first surface ({why}): one is made for it"),
+            }
+        }
+        let (asked, power_preference) = asked_card();
         // Without anyone asking, the compositor's own card, if it has said which.
-        let compositors = first.filter(|_| asked.is_none()).zip(COMPOSITOR_CARD.get()).and_then(|(surface, bus)| {
-            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY)).into_iter().find(|a| a.get_info().device_pci_bus_id == *bus && a.is_surface_supported(surface))
-        });
+        let compositors = first.filter(|_| asked.is_none()).and_then(|surface| compositors_card(instance, surface));
         let primary = match compositors {
             Some(a) => Some(a),
             None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: first, power_preference, ..Default::default() })).ok(),
@@ -4504,10 +4675,7 @@ impl Gpu {
         // Vulkan: they do not need it. `PLEAMAR_BACKEND=gl` forces it,
         // `PLEAMAR_BACKEND=vulkan` never. (prehonor's idea, pleamar-wm issue 2.)
         let backend = std::env::var("PLEAMAR_BACKEND").unwrap_or_default();
-        // Elsewhere there are no other programs' buffers to read (no dmabuf, no compositor of
-        // ours): a film there took OpenGL for nothing, and wgpu's OpenGL on Windows stalled.
-        let lacks = cfg!(target_os = "linux") && primary.as_ref().is_none_or(|a| a.get_info().backend == wgpu::Backend::Vulkan && !a.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF));
-        let gl = first.is_none() && backend != "vulkan" && (backend == "gl" || lacks);
+        let gl = first.is_none() && wants_gl(&backend, primary.as_ref());
         // (Its instance is kept with the device: dropped, its context went
         // with it, and the device was lost before it was made.)
         let gl_instance = gl.then(|| wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::GL, ..wgpu::InstanceDescriptor::new_without_display_handle() }));
@@ -4519,56 +4687,8 @@ impl Gpu {
         // driver that gives an OpenGL without compute shaders, as NVIDIA's
         // does here), the card as it is, rather than nothing at all.
         let device_of = |adapter: &wgpu::Adapter| -> Result<Made, String> {
-            can_paint(adapter)?;
-            let required_limits = limits_for(adapter);
-            let t_device = std::time::Instant::now();
-            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                // By default, wgpu reserves blocks of 128 MB on the card and 64 in
-                // system memory, thinking of a game. A whole scene fits in less
-                // than 20: with blocks of 8, what is reserved is what is used.
-                // Asking for memory is rare here —growing a store, a layer—, so
-                // what is lost in speed is not noticed.
-                // Blocks of 4 (the least there is), all the same: `MemoryUsage`'s
-                // grow from 8 to 64, and a block is given back to the driver only
-                // when nothing is left in it, so a layer freed (#147) stayed in the
-                // process's memory, and a texture of 4 or more has a block of its own.
-                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(4 << 20) },
-                // To read a program's frames straight from its memory on the
-                // card (the scene's `windows`), where the card can.
-                // Video frames as decoders hand them over (NV12), if the card reads them.
-                required_features: adapter.features() & (wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF | wgpu::Features::TEXTURE_FORMAT_NV12),
-                required_limits,
-                ..Default::default()
-            }))
-            .map_err(|e| e.to_string())?;
-            let device_ms = t_device.elapsed().as_secs_f32() * 1000.0;
-            let (format, alpha, non_blocking) = surface_format(adapter, first);
-            let layout = Self::pipeline_layout(&device);
-            // The shapes' pipelines and the effects' are built side by side: each is
-            // the driver compiling a shader, a few hundred milliseconds when it has
-            // not seen it before, and one does not wait for the other.
-            let t_both = std::time::Instant::now();
-            let (shapes, (soften, lens, blur, effects_refused, effects_ms), shapes_ms) = std::thread::scope(|s| {
-                let effects = on_a_thread(s, || {
-                    let t = std::time::Instant::now();
-                    // The effects —a group's blur, the glass and its frosting— are made inside a scope of
-                    // their own: a card that refuses one (an old OpenGL, a format it cannot paint into) gets
-                    // the scene without them, said once, instead of a render that falls on its first frame.
-                    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                    let soften = crate::soften::Soften::new(&device, format);
-                    let lens = crate::lens::Pipelines::new(&device);
-                    let (blur, blur_refused) = crate::blur::Built::made(&device, crate::blur::default_plan(), 1);
-                    let refused = pollster::block_on(scope.pop()).map(|e| e.to_string()).or(blur_refused);
-                    (soften, lens, blur, refused, t.elapsed().as_secs_f32() * 1000.0)
-                });
-                let t = std::time::Instant::now();
-                let shapes = Self::build_pipeline(&device, &layout, format, &crate::shaders::generate(&[]), false);
-                let shapes_ms = t.elapsed().as_secs_f32() * 1000.0;
-                (shapes, effects.join().expect("building the effects' pipelines"), shapes_ms)
-            });
-            let shapes = shapes.map_err(|e| format!("it cannot build pleamar's shader: {}", last_line(&e)))?;
-            let both_ms = t_both.elapsed().as_secs_f32() * 1000.0;
-            Ok(Made { device, queue, format, alpha, non_blocking, layout, shapes, soften, lens, blur, effects_refused, ms: (device_ms, shapes_ms, effects_ms, both_ms) })
+            let (device, queue, device_ms) = Self::device_on(adapter)?;
+            Self::made_on(device, queue, device_ms, surface_format(adapter, first), wants)
         };
         let t_adapter = t_start.elapsed();
         let on_gl = gl_adapter.and_then(|a| match device_of(&a) {
@@ -4635,8 +4755,33 @@ impl Gpu {
                 made.expect("no graphics card made a device here, neither on Vulkan nor on OpenGL: install your card's Vulkan driver and the Vulkan loader (vulkan-icd-loader); `vulkaninfo --summary` says what there is")
             }
         };
-        let Made { device, queue, format, alpha, non_blocking, layout: pipeline_layout, shapes, soften, lens, blur, effects_refused, ms: made_ms } = made;
+        // `PLEAMAR_TIMING=1`: where the start goes —a cold one (no driver cache) is mostly shaders—.
+        if timing_enabled() {
+            let ms = |d: std::time::Duration| d.as_secs_f32() * 1000.0;
+            let (device_ms, shapes_ms, effects_ms, both_ms) = made.ms;
+            println!(
+                "timing · the card ready in {:.0} ms: card chosen {:.0} · device {:.0} · pipelines {:.0} (shapes' {:.0} and effects' {:.0}, side by side)",
+                ms(t_start.elapsed()),
+                ms(t_adapter),
+                device_ms,
+                both_ms,
+                shapes_ms,
+                effects_ms,
+            );
+        }
+        Ok(Self::finish(adapter, made, gl_instance, first))
+    }
+
+    /// The card, its device and pipelines made (`Made`): everything else it paints with.
+    fn finish(adapter: wgpu::Adapter, made: Made, gl_instance: Option<wgpu::Instance>, first: Option<&wgpu::Surface<'static>>) -> Gpu {
+        let Made { device, queue, format, alpha, non_blocking, layout: pipeline_layout, shapes, soften, lens, blur, effects_refused, shaders_refused, wants, ms: _ } = made;
         let ([pipeline, veil_cut, veil_add], late) = shapes;
+        if let Some(e) = shaders_refused {
+            eprintln!("shader · the scene's own shaders could not be built, and they are not painted: {e}");
+        }
+        if wants.blur.as_ref() == Some(&blur.plan) {
+            crate::blur::set_reach(blur.plan.reach);
+        }
         // The card out of memory —a texture too big for what it has free— is
         // said and lived through: what asked for it is not drawn. wgpu's own
         // answer is to panic, and a window manager's whole session went down
@@ -4687,10 +4832,6 @@ impl Gpu {
             address_mode_v: wgpu::AddressMode::MirrorRepeat,
             ..Default::default()
         });
-        // (The layout is written out, not taken from the shader: that way a
-        // scene that brings its own shaders gets a new pipeline with the same
-        // layout, and every bind group already made keeps being valid for it.)
-        let base = crate::shaders::generate(&[]);
         // Two atlases, as wide as ATLAS_SIZE: one in RGBA for the images and the emoji, one of a
         // byte a pixel for the letters. 2048² in RGBA is 16 MB and one byte a pixel is 4: but the
         // textures are as tall as what they hold (`fit_atlas`, `fit_glyphs`: they grow as it does,
@@ -4736,26 +4877,85 @@ impl Gpu {
         }).create_view(&Default::default());
         let no_backdrop_group = Self::build_backdrop_group(&device, &pipeline, &nothing, &nothing, &sampler);
         #[allow(unused_mut)]
-        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: base, lens_image: Default::default(), built_for_image: false, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default() };
+        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: wants.code.clone(), lens_image: Default::default(), built_for_image: wants.picture, built_for_glass: wants.glass, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default() };
         #[cfg(target_os = "linux")]
         if first.is_none() {
             g.render_modifiers = g.bgra_modifiers(ash::vk::FormatFeatureFlags::COLOR_ATTACHMENT);
         }
-        // `PLEAMAR_TIMING=1`: where the start goes —a cold one (no driver cache) is mostly shaders—.
-        if timing_enabled() {
-            let ms = |d: std::time::Duration| d.as_secs_f32() * 1000.0;
-            let (device_ms, shapes_ms, effects_ms, both_ms) = made_ms;
-            println!(
-                "timing · the card ready in {:.0} ms: card chosen {:.0} · device {:.0} · pipelines {:.0} (shapes' {:.0} and effects' {:.0}, side by side)",
-                ms(t_start.elapsed()),
-                ms(t_adapter),
-                device_ms,
-                both_ms,
-                shapes_ms,
-                effects_ms,
-            );
-        }
-        Ok(g)
+        g
+    }
+
+    /// A card's device, if it can paint what pleamar paints, and how long it took to make (ms).
+    fn device_on(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue, f32), String> {
+        can_paint(adapter)?;
+        let required_limits = limits_for(adapter);
+        let t_device = std::time::Instant::now();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            // By default, wgpu reserves blocks of 128 MB on the card and 64 in
+            // system memory, thinking of a game. A whole scene fits in less
+            // than 20: with blocks of 8, what is reserved is what is used.
+            // Asking for memory is rare here —growing a store, a layer—, so
+            // what is lost in speed is not noticed.
+            // Blocks of 4 (the least there is), all the same: `MemoryUsage`'s
+            // grow from 8 to 64, and a block is given back to the driver only
+            // when nothing is left in it, so a layer freed (#147) stayed in the
+            // process's memory, and a texture of 4 or more has a block of its own.
+            memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(4 << 20) },
+            // To read a program's frames straight from its memory on the
+            // card (the scene's `windows`), where the card can.
+            // Video frames as decoders hand them over (NV12), if the card reads them.
+            required_features: adapter.features() & (wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF | wgpu::Features::TEXTURE_FORMAT_NV12),
+            required_limits,
+            ..Default::default()
+        }))
+        .map_err(|e| e.to_string())?;
+        Ok((device, queue, t_device.elapsed().as_secs_f32() * 1000.0))
+    }
+
+    /// Every pipeline of pleamar's own on a device, painting in that format, for what the scene wants (`Made`).
+    fn made_on(device: wgpu::Device, queue: wgpu::Queue, device_ms: f32, (format, alpha, non_blocking): (wgpu::TextureFormat, wgpu::CompositeAlphaMode, Option<wgpu::PresentMode>), wants: &Wants) -> Result<Made, String> {
+        // (The layout is written out, not taken from the shader: that way a
+        // scene that brings its own shaders gets a new pipeline with the same
+        // layout, and every bind group already made keeps being valid for it.)
+        let layout = Self::pipeline_layout(&device);
+        // The shapes' pipelines and the effects' are built side by side: each is
+        // the driver compiling a shader, a few hundred milliseconds when it has
+        // not seen it before, and one does not wait for the other.
+        let t_both = std::time::Instant::now();
+        let (shapes, (soften, lens, blur, effects_refused, effects_ms), shapes_ms) = std::thread::scope(|s| {
+            let effects = on_a_thread(s, || {
+                let t = std::time::Instant::now();
+                // The effects —a group's blur, the glass and its frosting— are made inside a scope of
+                // their own: a card that refuses one (an old OpenGL, a format it cannot paint into) gets
+                // the scene without them, said once, instead of a render that falls on its first frame.
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let soften = crate::soften::Soften::new(&device, format);
+                let lens = crate::lens::Pipelines::new(&device);
+                // The scene's blur, if it has one; one the card refuses leaves the default, which
+                // `set_blur` tries again and says, as when it was built after.
+                let scenes = wants.blur.clone().and_then(|plan| crate::blur::Built::new(&device, plan, 2).ok());
+                let (blur, blur_refused) = match scenes {
+                    Some(b) => (b, None),
+                    None => crate::blur::Built::made(&device, crate::blur::default_plan(), 1),
+                };
+                let refused = pollster::block_on(scope.pop()).map(|e| e.to_string()).or(blur_refused);
+                (soften, lens, blur, refused, t.elapsed().as_secs_f32() * 1000.0)
+            });
+            let t = std::time::Instant::now();
+            // With the scene's own shaders; if the driver refuses those, pleamar's alone, as
+            // `set_shaders` does: only a card that refuses pleamar's own is no good.
+            let base = crate::shaders::generate(&[]);
+            let shapes = match Self::build_pipeline(&device, &layout, format, &wants.code, wants.picture, wants.glass) {
+                Err(e) if wants.code != base => (Self::build_pipeline(&device, &layout, format, &base, wants.picture, wants.glass), Some(e)),
+                built => (built, None),
+            };
+            let shapes_ms = t.elapsed().as_secs_f32() * 1000.0;
+            (shapes, effects.join().expect("building the effects' pipelines"), shapes_ms)
+        });
+        let (shapes, shaders_refused) = shapes;
+        let shapes = shapes.map_err(|e| format!("it cannot build pleamar's shader: {}", last_line(&e)))?;
+        let both_ms = t_both.elapsed().as_secs_f32() * 1000.0;
+        Ok(Made { device, queue, format, alpha, non_blocking, layout, shapes, soften, lens, blur, effects_refused, shaders_refused, wants: wants.clone(), ms: (device_ms, shapes_ms, effects_ms, both_ms) })
     }
 
     /// The four groups the shapes shader reads, written out. See `shape.wgsl`.
@@ -4817,11 +5017,17 @@ impl Gpu {
     /// pleamar's shader with the scene's own ones added. An error comes back as
     /// text instead of bringing the program down: they were checked when the
     /// scene was read, but a driver can still say no.
-    fn build_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, extra: &str, picture: bool) -> Result<([wgpu::RenderPipeline; 3], Late), String> {
+    fn build_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat, extra: &str, picture: bool, glass: bool) -> Result<([wgpu::RenderPipeline; 3], Late), String> {
         // With a picture for a backdrop (`lens = image`) the glass is all bent picture: the
         // 12 % that lets what is really behind through is cancelled by subtracting the backdrop, which is
         // only right when the backdrop is what is behind.
-        let shape = if picture { include_str!("shape.wgsl").replace("const LENS_ALPHA: f32 = 0.88;", "const LENS_ALPHA: f32 = 1.0;") } else { include_str!("shape.wgsl").to_string() };
+        let mut shape = include_str!("shape.wgsl").to_string();
+        if picture {
+            shape = shape.replace("const LENS_ALPHA: f32 = 0.88;", "const LENS_ALPHA: f32 = 1.0;");
+        }
+        if !glass {
+            shape = shape.replace("const ANY_GLASS: bool = true;", "const ANY_GLASS: bool = false;");
+        }
         let source = format!("{shape}{extra}");
         // In error scopes, the internal errors too (a driver's translation that fails is one):
         // a card that cannot build it is said and the next one tried (`Made`).
@@ -4865,26 +5071,27 @@ impl Gpu {
         }
     }
 
-    /// The scene's own shaders: the pipeline is only remade if they changed.
+    /// The scene's own shaders, and whether it has glass (`Wants`): the pipeline is only remade
+    /// if they changed, or the picture its lenses bend (`set_lens_image`).
     /// If the driver refuses them, pleamar's own goes on and the scene's shaders
     /// paint nothing, which is said once.
-    pub fn set_shaders(&mut self, shaders: &[crate::shaders::UserShader]) {
-        let code = crate::shaders::generate(shaders);
+    pub fn set_shaders(&mut self, wants: &Wants) {
         let picture = self.lens_image.borrow().is_some();
-        if code == self.user_code && picture == self.built_for_image {
+        if wants.code == self.user_code && picture == self.built_for_image && wants.glass == self.built_for_glass {
             return;
         }
         self.built_for_image = picture;
-        match Self::build_pipeline(&self.device, &self.pipeline_layout, self.format, &code, picture) {
+        self.built_for_glass = wants.glass;
+        match Self::build_pipeline(&self.device, &self.pipeline_layout, self.format, &wants.code, picture, wants.glass) {
             Ok(([p, vc, va], late)) => (self.pipeline, self.late, self.veil) = (p, late, [vc, va]),
             Err(e) => {
                 eprintln!("shader · the scene's own shaders could not be built, and they are not painted: {e}");
-                if let Ok(([p, vc, va], late)) = Self::build_pipeline(&self.device, &self.pipeline_layout, self.format, &crate::shaders::generate(&[]), picture) {
+                if let Ok(([p, vc, va], late)) = Self::build_pipeline(&self.device, &self.pipeline_layout, self.format, &crate::shaders::generate(&[]), picture, wants.glass) {
                     (self.pipeline, self.late, self.veil) = (p, late, [vc, va]);
                 }
             }
         }
-        self.user_code = code;
+        self.user_code = wants.code.clone();
     }
 
     /// The picture the scene's lenses bend (`lens = image "file"`), or none: they capture.
@@ -7522,5 +7729,30 @@ mod pixel_snap_tests {
         let (b, _) = snap([3.0, 3.0, 200.0, 100.0], (1.0, 1.0), half, [400.0, 200.0, 200.0, 100.0]).unwrap();
         let (x, y) = half.apply(b[0], b[1]);
         assert!((x - 2.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4, "{x} {y}");
+    }
+}
+
+#[cfg(test)]
+mod wants_tests {
+    use super::Wants;
+
+    /// Glass anywhere in a scene keeps the lens's code in pleamar's shader; with none, it is left out.
+    #[test]
+    fn only_a_scene_with_glass_gets_the_lens() {
+        let read = |p: &str| crate::language::read_file(&format!("{}/{p}", env!("CARGO_MANIFEST_DIR"))).expect("the scene reads").0;
+        assert!(Wants::of(&read("tests/blur.plm")).glass);
+        assert!(Wants::of(&read("examples/glass.plm")).glass);
+        assert!(!Wants::of(&read("examples/window.plm")).glass);
+    }
+
+    /// The shader without glass is still a valid one: the line `build_pipeline` turns off is there.
+    #[test]
+    fn the_shader_without_glass_is_valid() {
+        let shape = include_str!("shape.wgsl");
+        let line = "const ANY_GLASS: bool = true;";
+        assert_eq!(shape.matches(line).count(), 1);
+        let source = format!("{}{}", shape.replace(line, "const ANY_GLASS: bool = false;"), crate::shaders::generate(&[]));
+        let module = naga::front::wgsl::parse_str(&source).expect("it parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("it validates");
     }
 }

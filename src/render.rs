@@ -23,6 +23,8 @@ pub struct Options {
     /// Where the render's own messages arrive: what the compositor inside the
     /// scene (`windows`) is given to talk to it.
     pub to_self: std::sync::mpsc::Sender<ToRender>,
+    /// The card made while the program started, for the first surface (`gpu::Early`).
+    pub early: Option<crate::gpu::Early>,
 }
 
 /// A window of the compositor inside the scene, as the render knows it: where
@@ -486,9 +488,10 @@ pub fn run(
     mut letters: crate::text::Texts,
     to_logic: Sender<Event>,
     logic_blocked: Arc<AtomicBool>,
-    op: Options,
+    mut op: Options,
 ) {
     let mut gpu: Option<Gpu> = None;
+    let mut early = op.early.take();
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut draw = DrawList::default();
     // The terminals' mouse: which one is being selected in, and its clicks (`crate::terminal`).
@@ -593,6 +596,8 @@ pub fn run(
     // ── state ────────────────────────────────────────────────────
     let mut scene = Scene::default();
     let mut own_screens = OwnScreens::default();
+    // What the scene asks of the card's pipelines (`gpu::Wants`), worked out once per scene.
+    let mut card_wants = crate::gpu::Wants::nothing();
     let mut props: Vec<Animated> = Vec::new();
     let mut facts: Vec<f32> = Vec::new();
     let mut inside: Vec<bool> = Vec::new();
@@ -1152,6 +1157,7 @@ pub fn run(
                     let gone = std::mem::replace(&mut scene, fresh);
                     let _ = std::thread::Builder::new().name("old scene".into()).spawn(move || drop(gone));
                     own_screens = OwnScreens::of(&scene);
+                    card_wants = crate::gpu::Wants::of(&scene);
                     z_memo = None;
                     window_instrs = None;
                     draw.hidden.clear();
@@ -1194,7 +1200,7 @@ pub fn run(
                     // Its own shaders: the pipeline is only remade if they changed.
                     if let Some(g) = gpu.as_mut() {
                         g.set_lens_image(scene.lens_image.as_deref());
-                        g.set_shaders(&scene.shaders);
+                        g.set_shaders(&card_wants);
                         g.set_blur(scene.blur.as_ref());
                     }
                     if hot {
@@ -1209,11 +1215,15 @@ pub fn run(
                     // The card for the first surface: if none can show on it yet —a compositor
                     // that has not offered the card's buffers, as pleamar-wm in its first
                     // seconds— the sheet waits and is asked again (R6: it panicked).
+                    // Its pipelines are built for the scene's shaders, picture and blur: then the
+                    // three calls below find them made (`Wants`). The card made while starting is
+                    // taken if it fits, and let go if not (`gpu::Early`).
                     if gpu.is_none() {
-                        match Gpu::new(&instance, match &n.target {
+                        let first = match &n.target {
                             crate::gpu::Target::Surface(s) => Some(s),
                             crate::gpu::Target::Frames(_) => None,
-                        }) {
+                        };
+                        match Gpu::for_scene(&instance, first, &card_wants, early.take()) {
                             Ok(g) => {
                                 if let Some(since) = card_waiting.take() {
                                     println!("render · a card can show on the surface now, after {} ms", crate::clock::since(since).as_millis());
@@ -1237,7 +1247,7 @@ pub fn run(
                     let g = gpu.as_mut().expect("the card, just made");
                     let t_scene_gpu = std::time::Instant::now();
                     g.set_lens_image(scene.lens_image.as_deref());
-                    g.set_shaders(&scene.shaders);
+                    g.set_shaders(&card_wants);
                     g.set_blur(scene.blur.as_ref());
                     if first_card && crate::gpu::timing_enabled() {
                         println!("timing · the scene's own shaders and blur on the card: {} ms", t_scene_gpu.elapsed().as_millis());
@@ -5300,7 +5310,7 @@ pub fn run(
         if let (Some(path), Some(when)) = (scene.lens_image.as_deref(), &scene.lens_image_while) {
             let on = when.is_true(Ctx { props: &props, facts: &facts, seen: None });
             g.set_lens_image(on.then_some(path));
-            g.set_shaders(&scene.shaders);
+            g.set_shaders(&card_wants);
         }
         // `lens every` and `lens hold while`: how often what is behind a glass is captured, and whether at all.
         let capture_interval = crate::lens::capture_interval(scene.lens_every.as_ref().map(|e| e.eval(Ctx { props: &props, facts: &facts, seen: None })));
