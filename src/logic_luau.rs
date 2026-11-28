@@ -638,6 +638,10 @@ pub struct LuauScript {
     frontier: Frontier,
     /// A scene brought in's own mailbox (G22): what its services report comes straight to it.
     mailbox: Option<Sender<Event>>,
+    /// Its file on disk is not the one running: the last load failed. A new logic that names
+    /// what only the new scene declares fails when it lands before that scene (a branch
+    /// switched under a running shell), so it is tried again with the next scene that loads.
+    stale: bool,
 }
 
 /// Who hears what a logic writes on a plugin's boundary. A plugin's logic, the
@@ -739,7 +743,7 @@ fn qualified_listener(prefix: &Option<String>, what: &str) -> String {
 
 impl LuauScript {
     pub fn new(scene: &str, logic: &str, tx: Sender<ToRender>, to_logic: Sender<Event>, blocked: Arc<AtomicBool>) -> Self {
-        LuauScript { scene: scene.to_owned(), logic: logic.to_owned(), tx, to_logic, blocked, lua: None, c: Arc::default(), prefix: None, wants_frames: Arc::default(), plugins: Vec::new(), definition: None, frontier: Frontier::default(), mailbox: None }
+        LuauScript { scene: scene.to_owned(), logic: logic.to_owned(), tx, to_logic, blocked, lua: None, c: Arc::default(), prefix: None, wants_frames: Arc::default(), plugins: Vec::new(), definition: None, frontier: Frontier::default(), mailbox: None, stale: false }
     }
 
     /// A plugin's logic. The number is so that its timers and processes are not
@@ -747,7 +751,7 @@ impl LuauScript {
     fn for_plugin(&self, p: &crate::scene::Plugin, number: usize) -> Self {
         // A scene brought in is a scene, not a library's plugin: its permissions are a scene's.
         let c = Shared { next: (number as u32 + 1) * 1_000_000, plugin: (!p.brought).then(|| p.name.clone()), ..Default::default() };
-        LuauScript { scene: self.scene.clone(), logic: p.logic.to_string_lossy().into_owned(), tx: self.tx.clone(), to_logic: self.to_logic.clone(), blocked: self.blocked.clone(), lua: None, c: Arc::new(Mutex::new(c)), prefix: Some(p.name.clone()), wants_frames: Arc::default(), plugins: Vec::new(), definition: Some(p.clone()), frontier: Frontier { owner: Some(self.to_logic.clone()), plugins: Arc::default(), sender: p.brought.then(|| p.name.clone()) }, mailbox: None }
+        LuauScript { scene: self.scene.clone(), logic: p.logic.to_string_lossy().into_owned(), tx: self.tx.clone(), to_logic: self.to_logic.clone(), blocked: self.blocked.clone(), lua: None, c: Arc::new(Mutex::new(c)), prefix: Some(p.name.clone()), wants_frames: Arc::default(), plugins: Vec::new(), definition: Some(p.clone()), frontier: Frontier { owner: Some(self.to_logic.clone()), plugins: Arc::default(), sender: p.brought.then(|| p.name.clone()) }, mailbox: None, stale: false }
     }
 
     /// Sets a plugin running on its thread. From there it tends its mailbox and its timers.
@@ -1019,11 +1023,16 @@ impl LuauScript {
         // A scene may have no logic of its own and yet have plugins that do.
         if self.prefix.is_none() && !std::path::Path::new(&self.logic).is_file() {
             self.release();
+            self.stale = false;
             return;
         }
         let source = match std::fs::read_to_string(&self.logic) {
             Ok(f) => f,
-            Err(e) => return eprintln!("logic  · {}: {e}", self.logic),
+            Err(e) => {
+                // Gone for a moment, as in a branch being switched: what comes back is tried with the next scene.
+                self.stale = true;
+                return eprintln!("logic  · {}: {e}", self.logic);
+            }
         };
         let t0 = Instant::now();
         let old = self.c.clone();
@@ -1040,6 +1049,7 @@ impl LuauScript {
                 self.release();
                 self.c = new;
                 self.lua = Some(lua);
+                self.stale = false;
                 let c = self.c.lock().unwrap();
                 println!("logic  · {} running in {:.1} ms · {} handlers, {} timers", self.logic, t0.elapsed().as_secs_f32() * 1000.0, c.handlers.values().map(Vec::len).sum::<usize>(), c.timers.len());
                 match &self.prefix {
@@ -1051,7 +1061,10 @@ impl LuauScript {
                 // What the failed one started goes with it; the old one, as it was. But a
                 // module the failed one got to require is still this logic's: mending it
                 // has to start this logic again.
-                let tried = std::mem::take(&mut self.c.lock().unwrap().required);
+                let (tried, numbered) = {
+                    let mut c = self.c.lock().unwrap();
+                    (std::mem::take(&mut c.required), c.next)
+                };
                 self.release();
                 self.c = old;
                 let mut c = self.c.lock().unwrap();
@@ -1060,10 +1073,19 @@ impl LuauScript {
                         c.required.push(path);
                     }
                 }
+                // The numbers the failed one gave its timers and commands are not given again:
+                // the end of a command it started, stopped just now, may still be on its way,
+                // and it must not reach whatever the old one starts next under the same number.
+                c.next = c.next.max(numbered);
                 drop(c);
-                eprintln!("logic  · the previous one stays as it was:\n{e}");
+                self.stale = true;
+                eprintln!("logic  · the previous one stays as it was (this file is tried again when the scene is reloaded, or saved):\n{e}");
             }
         }
+        // Whether it hears the frames is the one that stays: releasing the other one said
+        // no for both, and a plugin saved with `on("frame")` stopped hearing them.
+        let frames = self.c.lock().unwrap().frames;
+        self.wants_frames.store(frames, Ordering::Relaxed);
         self.c.lock().unwrap().deadline = None;
     }
 
@@ -2052,21 +2074,24 @@ impl Script for LuauScript {
                     let mut staying: Vec<LivePlugin> = Vec::new();
                     for (k, p) in plugins.iter().enumerate() {
                         let fresh = Event::NewScene(facts.clone(), texts.clone(), crate::permissions::effective(p), models.clone(), types.clone(), vec![p.clone()], signals.clone(), services.clone(), translations.clone());
-                        let live = match self.plugins.iter().position(|x| x.definition.name == p.name && x.definition.logic == p.logic) {
+                        let (live, arrives) = match self.plugins.iter().position(|x| x.definition.name == p.name && x.definition.logic == p.logic) {
                             Some(i) => {
                                 let mut v = self.plugins.remove(i);
                                 v.definition = p.clone();
-                                v
+                                (v, false)
                             }
                             None => {
                                 let v = Self::start(self.for_plugin(p, k + 100));
                                 println!("logic  · plugin '{}' arrives", p.name);
-                                let _ = v.mailbox.send(fresh.clone());
-                                let _ = v.mailbox.send(Event::ReloadLogic);
-                                v
+                                (v, true)
                             }
                         };
+                        // One that arrives learns the scene once and then starts: a second scene
+                        // after its start would try a logic that just failed again, and say so twice.
                         let _ = live.mailbox.send(fresh);
+                        if arrives {
+                            let _ = live.mailbox.send(Event::ReloadLogic);
+                        }
                         staying.push(live);
                     }
                     for gone in std::mem::replace(&mut self.plugins, staying) {
@@ -2102,6 +2127,13 @@ impl Script for LuauScript {
                 let last: Vec<(String, SysValue)> = self.c.lock().unwrap().last_reports.iter().map(|(a, v)| (a.clone(), v.clone())).collect();
                 for (alias, value) in last {
                     self.spread_service(&alias, &value);
+                }
+                // A logic that failed to load may have been waiting for this scene: it is tried
+                // again once, now that the scene is known. Failing again, it waits for the next
+                // scene or for its file to be saved, as before.
+                if self.stale {
+                    println!("logic  · the scene changed: {} failed to load before, tried again", self.logic);
+                    self.run_script();
                 }
             }
             Event::Line(id, line) => {
@@ -2606,6 +2638,162 @@ mod tests {
         // The module is the plugin's: the scene, which never required it, stays.
         after(&mut s, Event::ReloadLogicOf(files(&["lib/unit.luau"])), "ss", "ppp");
         after(&mut s, Event::ReloadLogicOf(files(&["owner.luau", "lib/weather.luau"])), "sss", "pppp");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A logic that lands before its scene (a branch switched under a running shell) names
+    /// what only the new scene declares, and fails: the old one stays. It is tried again
+    /// when the new scene arrives, once, and only once more each time a scene arrives after
+    /// that while it still fails. The same for a module it requires, and for a plugin's.
+    #[test]
+    fn a_logic_that_failed_before_its_scene_is_tried_again_with_it() {
+        use super::{LuauScript, Script};
+        use crate::scene::{Event, ToRender};
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("pleamar-logic-after-scene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let weather = |extra: &str| format!("library Weather strict {{\n    text out = \"\"\n    text framed = \"\"\n{extra}}}\n");
+        let owner = |extra: &str| format!("import \"lib/weather.plm\"\nscene Owner {{\n    surface {{ size: 10, 10 }}\n    text seen = \"\"\n    text tries = \"\"\n{extra}}}\n");
+        std::fs::write(dir.join("lib/weather.plm"), weather("")).unwrap();
+        // Each start adds a letter: the texts count the starts, and which logic made each one.
+        std::fs::write(dir.join("lib/weather.luau"), "on(\"frame\", function() text.framed = \"p\" end)\ntext.out = text.out .. \"p\"\n").unwrap();
+        std::fs::write(dir.join("part.luau"), "return \"a\"\n").unwrap();
+        let (scene, logic) = (dir.join("owner.plm"), dir.join("owner.luau"));
+        std::fs::write(&scene, owner("")).unwrap();
+        std::fs::write(&logic, "text.seen = text.seen .. require(\"part\")\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (to_logic, letters) = std::sync::mpsc::channel();
+        let blocked = std::sync::Arc::default();
+        let mut s = LuauScript::new(&scene.to_string_lossy(), &logic.to_string_lossy(), tx.clone(), to_logic, std::sync::Arc::clone(&blocked));
+        s.scene();
+        let mut ctx = crate::logic::Context::for_plugin(tx, blocked);
+        // Each text as it was last written, and how many times `tries` was written.
+        let mut texts: std::collections::HashMap<&str, String> = Default::default();
+        let mut tries = 0;
+        // Gives it an event, and what the logics say for a while: enough for a plugin's
+        // thread to answer, and for a loop to show.
+        let mut after = |s: &mut LuauScript, e: Event, texts: &mut std::collections::HashMap<&str, String>, tries: &mut usize| {
+            s.on_event(e, &mut ctx);
+            let until = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < until {
+                while let Ok(e) = letters.try_recv() {
+                    s.on_event(e, &mut ctx);
+                }
+                for m in rx.try_iter() {
+                    if let ToRender::Text(k, v) = m {
+                        *tries += (k == "tries") as usize;
+                        texts.insert(k, v);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let files = |names: &[&str]| -> std::sync::Arc<[std::path::PathBuf]> { names.iter().map(|n| dir.join(n)).collect() };
+        // The scene as it is on disk now, as its watcher tells it.
+        let reloaded = || crate::scenes::from_file::new_scene(&crate::scenes::from_file::read(&scene.to_string_lossy()).unwrap());
+        let said = |texts: &std::collections::HashMap<&str, String>, k: &str| texts.get(k).cloned().unwrap_or_default();
+        after(&mut s, Event::Alarm("start"), &mut texts, &mut tries);
+        assert_eq!((said(&texts, "seen"), said(&texts, "Weather.out")), ("a".into(), "p".into()));
+
+        // The module first, naming a fact only the next scene has: it fails, and the old one stays.
+        std::fs::write(dir.join("part.luau"), "fact.mag = 1\nreturn \"b\"\n").unwrap();
+        after(&mut s, Event::ReloadLogicOf(files(&["part.luau"])), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "seen"), "a");
+        assert!(s.stale);
+        // Then the scene: the logic is tried again with it, and starts once.
+        std::fs::write(&scene, owner("    fact mag = 0\n")).unwrap();
+        after(&mut s, reloaded(), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "seen"), "ab", "{texts:?}");
+        assert!(!s.stale);
+        // A scene after that, with the logic running, does not start it again.
+        after(&mut s, reloaded(), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "seen"), "ab", "{texts:?}");
+
+        // One that fails whatever the scene: tried once when saved, once per scene after
+        // that, and never on its own.
+        std::fs::write(&logic, "text.tries = \"x\"\nfact.nothing = 1\n").unwrap();
+        after(&mut s, Event::ReloadLogicOf(files(&["owner.luau"])), &mut texts, &mut tries);
+        assert_eq!(tries, 1);
+        after(&mut s, reloaded(), &mut texts, &mut tries);
+        assert_eq!(tries, 2);
+        after(&mut s, Event::Frame(0.016, None, 0), &mut texts, &mut tries);
+        after(&mut s, Event::ReloadLogicOf(files(&["lib/weather.luau"])), &mut texts, &mut tries);
+        assert_eq!(tries, 2, "a logic that failed was tried again with no scene and no save");
+        // The plugin's start above was its own: the scene's logic is the one that ran before.
+        assert_eq!((said(&texts, "seen"), said(&texts, "Weather.out")), ("ab".into(), "pp".into()));
+
+        // A plugin's logic, the same: it names a fact its library does not have yet. Its
+        // timers and frames stay the old one's: it still hears the frames.
+        std::fs::write(&logic, "text.seen = text.seen .. \"c\"\n").unwrap();
+        after(&mut s, Event::ReloadLogicOf(files(&["owner.luau"])), &mut texts, &mut tries);
+        std::fs::write(dir.join("lib/weather.luau"), "on(\"frame\", function() text.framed = \"q\" end)\nfact.mag = 1\ntext.out = text.out .. \"q\"\n").unwrap();
+        after(&mut s, Event::ReloadLogicOf(files(&["lib/weather.luau"])), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "Weather.out"), "pp");
+        texts.remove("Weather.framed");
+        after(&mut s, Event::Frame(0.016, None, 0), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "Weather.framed"), "p", "the old plugin logic stopped hearing the frames: {texts:?}");
+        std::fs::write(dir.join("lib/weather.plm"), weather("    fact mag = 0\n")).unwrap();
+        after(&mut s, reloaded(), &mut texts, &mut tries);
+        assert_eq!((said(&texts, "seen"), said(&texts, "Weather.out")), ("abc".into(), "ppq".into()), "{texts:?}");
+        texts.remove("Weather.framed");
+        after(&mut s, Event::Frame(0.016, None, 0), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "Weather.framed"), "q", "the new plugin logic does not hear the frames: {texts:?}");
+        after(&mut s, reloaded(), &mut texts, &mut tries);
+        assert_eq!(said(&texts, "Weather.out"), "ppq", "{texts:?}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The logic of a scene brought in (G22) that failed before its scene is tried again
+    /// with it too, as a plugin's is.
+    #[test]
+    fn a_brought_scene_logic_that_failed_before_its_scene_is_tried_again_with_it() {
+        use super::{LuauScript, Script};
+        use crate::scene::{Event, ToRender};
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("pleamar-brought-after-scene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bar = |extra: &str| format!("scene Bar {{\n    surface {{ size: 10, 10 }}\n    text said = \"\"\n{extra}}}\n");
+        std::fs::write(dir.join("bar.plm"), bar("")).unwrap();
+        std::fs::write(dir.join("bar.luau"), "text.said = text.said .. \"a\"\n").unwrap();
+        let (scene, logic) = (dir.join("shell.plm"), dir.join("shell.luau"));
+        std::fs::write(&scene, "import scene \"bar.plm\" as Bar\nscene Shell {\n    surface { size: 10, 10 }\n}\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (to_logic, letters) = std::sync::mpsc::channel();
+        let blocked = std::sync::Arc::default();
+        let mut s = LuauScript::new(&scene.to_string_lossy(), &logic.to_string_lossy(), tx.clone(), to_logic, std::sync::Arc::clone(&blocked));
+        s.scene();
+        let mut ctx = crate::logic::Context::for_plugin(tx, blocked);
+        let mut said = String::new();
+        let mut after = |s: &mut LuauScript, e: Event, said: &mut String| {
+            s.on_event(e, &mut ctx);
+            let until = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < until {
+                while let Ok(e) = letters.try_recv() {
+                    s.on_event(e, &mut ctx);
+                }
+                for m in rx.try_iter() {
+                    if let ToRender::Text("Bar.said", v) = m {
+                        *said = v;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let reloaded = || crate::scenes::from_file::new_scene(&crate::scenes::from_file::read(&scene.to_string_lossy()).unwrap());
+        after(&mut s, Event::Alarm("start"), &mut said);
+        assert_eq!(said, "a");
+        std::fs::write(dir.join("bar.luau"), "fact.mag = 1\ntext.said = text.said .. \"b\"\n").unwrap();
+        after(&mut s, Event::ReloadLogicOf(std::sync::Arc::new([dir.join("bar.luau")])), &mut said);
+        assert_eq!(said, "a");
+        std::fs::write(dir.join("bar.plm"), bar("    fact mag = 0\n")).unwrap();
+        after(&mut s, reloaded(), &mut said);
+        assert_eq!(said, "ab");
+        after(&mut s, reloaded(), &mut said);
+        assert_eq!(said, "ab");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

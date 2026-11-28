@@ -219,12 +219,67 @@ fn watch_binary() {
     });
 }
 
+/// What the logic is told when the scene it runs with has been reloaded.
+pub fn new_scene(e: &Scene) -> Event {
+    Event::NewScene(e.facts.clone(), e.texts.clone(), e.permissions.clone(), e.models.clone(), e.types.clone(), e.plugins.clone(), e.signals.iter().map(|s| s.0).collect(), e.services.clone(), e.translations.clone())
+}
+
+fn modified(file: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+/// What the scene's watcher and the logic's share, so that a scene and its logic changed in
+/// the same moment (a branch switched under a running shell, an install) reload in that
+/// order. A new logic often names what only the new scene declares: loaded against the old
+/// scene it failed, and the old logic stayed with the new scene.
+#[derive(Default)]
+struct Turn {
+    /// The scene's files, with the dates its watcher last read them with.
+    seen: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
+    /// The scene's watcher has seen a change and is reading it.
+    reading: bool,
+    /// Logic files that changed meanwhile: the scene's watcher sends them after the scene.
+    waiting: Vec<std::path::PathBuf>,
+    /// Since when they wait.
+    since: Option<std::time::Instant>,
+}
+
+impl Turn {
+    /// Whether the scene has changed on disk and has not been sent yet: being read, or
+    /// written since its watcher last looked (it will see it on its next turn).
+    fn scene_coming(&self) -> bool {
+        self.reading || self.seen.iter().any(|(f, d)| modified(f).is_some_and(|now| Some(now) != *d))
+    }
+
+    /// Whether a changed logic waits for the scene: while it comes, and not for long. A scene
+    /// that never settles (a file of it left empty) must not keep the logic from reloading.
+    fn holds(&self) -> bool {
+        self.scene_coming() && self.since.is_none_or(|t| t.elapsed() < Duration::from_secs(2))
+    }
+
+    fn take(&mut self) -> Vec<std::path::PathBuf> {
+        self.since = None;
+        std::mem::take(&mut self.waiting)
+    }
+
+    fn wait(&mut self, changed: Vec<std::path::PathBuf>) {
+        self.since.get_or_insert_with(std::time::Instant::now);
+        for f in changed {
+            if !self.waiting.contains(&f) {
+                self.waiting.push(f);
+            }
+        }
+    }
+}
+
 pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>) {
     watch_binary();
     // The logic reloads too: same trick, another file.
     let logic = logic_path_for(&path);
     let to_the_logic = to_logic.clone();
     let scene_for_logic = path.clone();
+    let turn = std::sync::Arc::new(std::sync::Mutex::new(Turn::default()));
+    let scene_turn = turn.clone();
     std::thread::Builder::new()
         .name("reload-logic".into())
         .spawn(move || {
@@ -260,15 +315,30 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
                     watched = current;
                 }
                 let now: Vec<_> = watched.iter().map(|r| date(r)).collect();
-                let changed: Vec<std::path::PathBuf> = watched.iter().zip(now.iter().zip(&last)).filter(|(_, (n, l))| n.is_some() && n != l).map(|(r, _)| r.into()).collect();
+                let mut changed: Vec<std::path::PathBuf> = watched.iter().zip(now.iter().zip(&last)).filter(|(_, (n, l))| n.is_some() && n != l).map(|(r, _)| r.into()).collect();
                 if changed.is_empty() {
                     // One that is gone is remembered as gone: coming back is a change.
                     last = now;
-                    continue;
+                    // What waited for a scene that never came (it did not read, or was put
+                    // back as it was) is not kept waiting: the scene's watcher sends it otherwise.
+                    let mut t = turn.lock().unwrap();
+                    if t.waiting.is_empty() || t.holds() {
+                        continue;
+                    }
+                    changed = t.take();
+                } else {
+                    // An editor saves in steps: let it finish.
+                    std::thread::sleep(Duration::from_millis(80));
+                    last = watched.iter().map(|r| date(r)).collect();
+                    // The scene changed too: it goes first, and the logic right after it.
+                    let mut t = turn.lock().unwrap();
+                    t.wait(changed);
+                    if t.holds() {
+                        continue;
+                    }
+                    // With whatever still waited from before, said once.
+                    changed = t.take();
                 }
-                // An editor saves in steps: let it finish.
-                std::thread::sleep(Duration::from_millis(80));
-                last = watched.iter().map(|r| date(r)).collect();
                 if to_logic.send(Event::ReloadLogicOf(changed.into())).is_err() {
                     return;
                 }
@@ -294,12 +364,14 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
             });
             let date = |v: &[std::path::PathBuf]| v.iter().map(|r| std::fs::metadata(r).and_then(|m| m.modified()).ok()).collect::<Vec<_>>();
             let mut last = date(&watched);
+            scene_turn.lock().unwrap().seen = watched.iter().cloned().zip(last.iter().copied()).collect();
             loop {
                 std::thread::sleep(Duration::from_millis(250));
                 let mut now = date(&watched);
                 if now == last || now.iter().all(Option::is_none) {
                     continue;
                 }
+                scene_turn.lock().unwrap().reading = true;
                 // An editor saves in several steps —truncates, writes, sometimes renames—:
                 // it waits for the file to have been still for a moment and not be empty.
                 loop {
@@ -329,7 +401,7 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
                         watched = files;
                         watched.extend(e.attachments.iter().cloned());
                         let _ = to_render.send(ToRender::ReloadError(None));
-                        let _ = to_the_logic.send(Event::NewScene(e.facts.clone(), e.texts.clone(), e.permissions.clone(), e.models.clone(), e.types.clone(), e.plugins.clone(), e.signals.iter().map(|s| s.0).collect(), e.services.clone(), e.translations.clone()));
+                        let _ = to_the_logic.send(new_scene(&e));
                         // What the render would work out when it arrives, worked out here instead.
                         crate::render::prepare_readers(&e);
                         if to_render.send(ToRender::Scene(e)).is_err() {
@@ -344,6 +416,16 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
                 // The same files: what they said when read, so a later write is seen. Others now
                 // (it imports something new): their dates as they are.
                 last = if watched == watched_before { read_as } else { date(&watched) };
+                // The logic files that changed with it, now that the logic knows the scene.
+                let waiting = {
+                    let mut t = scene_turn.lock().unwrap();
+                    t.seen = watched.iter().cloned().zip(last.iter().copied()).collect();
+                    t.reading = false;
+                    t.take()
+                };
+                if !waiting.is_empty() && to_the_logic.send(Event::ReloadLogicOf(waiting.into())).is_err() {
+                    return;
+                }
             }
         })
         .unwrap();
@@ -1098,5 +1180,48 @@ scene Headed {
 }
 ", &[]);
         assert_eq!([set["a"][0], set["b"][0], set["c"][0], set["d"][0]], [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    /// A scene and its logic written in the same moment (a branch switched under it) reach
+    /// the logic scene first: a new logic that names what only the new scene declares used
+    /// to arrive first half of the time, fail, and leave the old one running.
+    #[test]
+    fn a_scene_and_its_logic_changed_at_once_arrive_scene_first() {
+        use crate::scene::Event;
+        use std::time::{Duration, Instant};
+        super::super::STAY_ON_UPDATE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pleamar-scene-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (scene, logic) = (dir.join("first.plm"), dir.join("first.luau"));
+        // Big enough to take a while to read, as a shell does: the logic's watcher, which
+        // does not read the scene, used to be done long before.
+        let filler: String = (0..60_000).map(|k| format!("    fact filler{k} = 0\n")).collect();
+        let write = |k: usize| {
+            std::fs::write(&logic, format!("fact.f{k} = 1\n")).unwrap();
+            std::fs::write(&scene, format!("scene First {{\n    surface {{ size: 10, 10 }}\n    fact f{k} = 0\n{filler}}}\n")).unwrap();
+        };
+        write(0);
+        let (to_render, _render) = std::sync::mpsc::channel();
+        let (to_logic, letters) = std::sync::mpsc::channel();
+        super::watch(scene.to_string_lossy().into_owned(), to_render, to_logic);
+        // Both watchers have taken the files' dates.
+        std::thread::sleep(Duration::from_millis(1000));
+        // Several times: the two watchers poll on their own, and which one looks first is chance.
+        for k in 1..=4 {
+            write(k);
+            let mut arrived = Vec::new();
+            let until = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < until {
+                match letters.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Event::NewScene(..)) => arrived.push("scene"),
+                    // The modules other tests require are watched too (the list is the process's): only this one counts.
+                    Ok(Event::ReloadLogicOf(f)) if f.iter().any(|f| *f == logic) => arrived.push("logic"),
+                    _ => {}
+                }
+            }
+            assert_eq!(arrived, ["scene", "logic"], "round {k}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
