@@ -40,6 +40,11 @@ wgpu = "30"
 # escape codes, the grid, its history, selecting—, with its pty on Linux, macOS and Windows.
 alacritty_terminal = "0.26"
 
+# What every Unix has, for the few places that speak to one directly (`poll`, `kill`):
+# Linux has it below with the rest of its own.
+[target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
+libc = "0.2"
+
 # What belongs to each system, only on that system. The core depends on none of this.
 [target.'cfg(target_os = "linux")'.dependencies]
 accesskit = { version = "0.25", optional = true }

@@ -1565,6 +1565,7 @@ pub struct Backdrop {
 /// Where the compositor leaves the captures of one sheet, on the card.
 pub struct CardBackdrop {
     pub texture: wgpu::Texture,
+    #[cfg(unix)]
     pub fd: std::os::fd::OwnedFd,
     pub modifier: u64,
     pub planes: Vec<(u32, u32)>,

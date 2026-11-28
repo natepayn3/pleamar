@@ -1079,7 +1079,20 @@ fn quit_on_signals(tx: std::sync::mpsc::Sender<ToRender>) {
     }
     let mut fds = [0; 2];
     // SAFETY: two descriptors for the call to fill.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    #[cfg(target_os = "linux")]
+    let made = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    // macOS has no `pipe2`: the pipe, and then each end marked not to be inherited.
+    #[cfg(not(target_os = "linux"))]
+    let made = unsafe {
+        let made = libc::pipe(fds.as_mut_ptr());
+        if made == 0 {
+            for fd in fds {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+        made
+    };
+    if made != 0 {
         return;
     }
     PIPE.store(fds[1], Ordering::SeqCst);

@@ -1569,8 +1569,10 @@ impl LuauScript {
         g.set("kill", lua.create_function(move |_, (id, how): (u32, Option<String>)| {
             let signal = match how.as_deref() {
                 None => None,
-                Some("int") => Some(libc::SIGINT),
-                Some("term") => Some(libc::SIGTERM),
+                // By their numbers, which every Unix shares: `libc` is not there on a system
+                // that has no signals, where asking is not possible and nothing is sent.
+                Some("int") => Some(2),
+                Some("term") => Some(15),
                 Some(other) => return Err(mlua::Error::runtime(format!("kill(id, \"{other}\"): it is \"int\" or \"term\" to ask, or nothing to kill"))),
             };
             let mut c = c.lock().unwrap();
