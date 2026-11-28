@@ -92,7 +92,10 @@ impl App {
                 .with_title(if title.is_empty() { "pleamar" } else { title.as_str() })
                 .with_inner_size(LogicalSize::new(width, height + extra))
                 .with_min_inner_size(LogicalSize::new(min_w, min_h + extra))
-                .with_decorations(!s.frameless);
+                .with_decorations(!s.frameless)
+                // Not shown until it has something painted: the card takes a second or more
+                // to be ready, and an empty window, white with a black strip, is all there was to see.
+                .with_visible(false);
             let window = match el.create_window(attributes) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {
@@ -112,7 +115,7 @@ impl App {
             let _ = self.to_render.send(ToRender::Sheet(Box::new(crate::gpu::NewSheet {
                 id,
                 target: crate::gpu::Target::Surface(surface),
-                window: Box::new(WinitWindow { window: window.clone(), id, to_render: self.to_render.clone() }),
+                window: Box::new(WinitWindow { window: window.clone(), id, to_render: self.to_render.clone(), painted: Default::default() }),
                 scale: scale as f32,
                 size,
                 mhz,
@@ -120,6 +123,13 @@ impl App {
                 view: crate::gpu::View { surface: which, popup: None, origin: s.origin, size: (size.0 as f32, size.1 as f32) },
             })));
             let px = (window.inner_size().width, window.inner_size().height);
+            // And shown whatever happens, should the first frame never come: an error is
+            // better read in a window than guessed from none.
+            let late = window.clone();
+            let _ = std::thread::Builder::new().name("window shown".into()).spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                late.set_visible(true);
+            });
             self.placed.push(Placed { id, which, window, origin: s.origin, scale, px });
         }
         // The system repeats a key held itself (`KeyEvent::repeat`), each one handed on
@@ -403,6 +413,8 @@ struct WinitWindow {
     window: Arc<Window>,
     id: u32,
     to_render: Sender<ToRender>,
+    /// How many frames were asked for after one was painted: the window is shown at the second.
+    painted: std::sync::atomic::AtomicU32,
 }
 
 impl PlatformWindow for WinitWindow {
@@ -420,6 +432,11 @@ impl PlatformWindow for WinitWindow {
     /// the screen (vsync) before it takes the next one, so the next one is wanted at once.
     /// Unanswered, the render took the window for one not shown and stopped painting it.
     fn request_frame(&self) {
+        // The render asks for the next frame once it has painted one: by the second time the
+        // window has its first frame on it, and is shown with it.
+        if self.painted.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            self.window.set_visible(true);
+        }
         let _ = self.to_render.send(ToRender::Frame(self.id));
     }
 
