@@ -1510,9 +1510,16 @@ impl LuauScript {
             // If the program gets killed, this goes with it.
             crate::platform::die_with_parent(&mut launch);
             crate::platform::apart(&mut launch);
-            let mut child = launch
-                .spawn()
-                .map_err(|e| mlua::Error::runtime(format!("cannot run '{command}': {e}")))?;
+            // However long the system takes to start it does not count against the handler's
+            // patience, as with `sys.ask`: on Windows a program never seen before is looked
+            // over before it runs, for seconds, and the logic that started its helper as it
+            // loaded was cut off there, so the scene stayed with no logic at all.
+            let t0 = Instant::now();
+            let started = launch.spawn();
+            if let Some(l) = &mut c.lock().unwrap().deadline {
+                *l += t0.elapsed();
+            }
+            let mut child = started.map_err(|e| mlua::Error::runtime(format!("cannot run '{command}': {e}")))?;
             crate::platform::tie_to_us(&child);
             // Kept open: the first text goes now, the rest with `write`.
             let kept = if open {
