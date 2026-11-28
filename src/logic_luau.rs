@@ -413,6 +413,23 @@ fn working_folder(scene: &std::path::Path, how: Option<&mlua::Table>) -> std::pa
     }
 }
 
+/// The program to start, for `Command`. A relative path with a folder in it
+/// (`"../runtime/olad"`) is found from the folder the program runs in, as on Unix,
+/// where that is how it is looked for; on Windows Rust looks for it from pleamar's
+/// own folder instead, so there it is joined to that folder (and `.exe` is added
+/// as usual). A bare name is still looked for on PATH, an absolute path is as it is.
+fn program_in(command: &str, cwd: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let path = std::path::Path::new(command);
+        if path.is_relative() && path.components().count() > 1 {
+            return cwd.join(path);
+        }
+    }
+    let _ = cwd;
+    std::path::PathBuf::from(command)
+}
+
 /// The longest line read from a program: past it, the rest of the line is left out.
 const LONGEST_LINE: usize = 16 << 20;
 
@@ -1408,7 +1425,7 @@ impl LuauScript {
             };
             let to_logic = to_logic.clone();
             std::thread::spawn(move || {
-                let mut launch = std::process::Command::new(&command);
+                let mut launch = std::process::Command::new(program_in(&command, &cwd));
                 crate::child_env(&mut launch);
                 launch.args(args.unwrap_or_default()).envs(vars).current_dir(&cwd);
                 crate::platform::apart(&mut launch);
@@ -1480,9 +1497,10 @@ impl LuauScript {
             let errors: bool = how.as_ref().and_then(|t| t.get::<Option<bool>>("errors").ok().flatten()).unwrap_or(false);
             let open: bool = how.as_ref().and_then(|t| t.get::<Option<String>>("stdin").ok().flatten()).is_some_and(|v| v == "open");
             let vars = environment(&c, how.as_ref())?;
-            let mut launch = std::process::Command::new(&command);
+            let cwd = working_folder(&spawn_folder, how.as_ref());
+            let mut launch = std::process::Command::new(program_in(&command, &cwd));
             crate::child_env(&mut launch);
-            launch.args(args.unwrap_or_default()).envs(vars).current_dir(working_folder(&spawn_folder, how.as_ref())).stdout(std::process::Stdio::piped());
+            launch.args(args.unwrap_or_default()).envs(vars).current_dir(&cwd).stdout(std::process::Stdio::piped());
             launch.stderr(if errors { std::process::Stdio::piped() } else { std::process::Stdio::null() });
             // No input unless it is given one, as with `run`.
             launch.stdin(std::process::Stdio::null());
