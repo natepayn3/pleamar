@@ -514,6 +514,23 @@ impl Typesetter {
             buffer.set_rich_text(spans.iter().map(|(a, b, at)| (&c.text[*a..*b], at.clone())), &attrs, Shaping::Advanced, Some(align));
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
+        // Hinted, a line can come out wider than the width it was wrapped at: cosmic-text
+        // breaks lines by the letters' unrounded advances and then places them by the
+        // rounded ones, so the last letters of a full line went past the edge (cut by a
+        // field's box, over the edge of a bubble). Wrapped again that much narrower, until
+        // every line fits. Only left-aligned: the others are placed against the width.
+        if let (true, Some(fixed), TextAlign::Left) = (hinted, width, c.align) {
+            let mut wrap_at = fixed;
+            for _ in 0..4 {
+                let over = buffer.layout_runs().filter(|r| !r.rtl).filter_map(|r| r.glyphs.iter().map(|g| g.x + g.w).reduce(f32::max)).fold(0.0f32, |m, e| m.max(e - fixed));
+                if over <= 0.5 || wrap_at - over.ceil() < px {
+                    break;
+                }
+                wrap_at -= over.ceil();
+                buffer.set_size(Some(wrap_at), None);
+                buffer.shape_until_scroll(&mut self.fonts, false);
+            }
+        }
 
         let s = self.scale;
         let mut glyphs = Vec::new();
@@ -2369,6 +2386,24 @@ mod tests {
             let end = m.x_at_byte(text.len());
             assert!((end - (last.rect[0] + last.rect[2])).abs() < 1.5, "{family:?}: the cursor at {end}, the last letter ends at {}", last.rect[0] + last.rect[2]);
             assert_eq!(end, m.caret_at(text.len()).0, "one line and several say the same");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_line_stays_within_its_width() {
+        let mut t = Typesetter::new();
+        // Hinted, letters advance by whole pixels: a line that fit by its unrounded
+        // advances came out wider than the width it was wrapped at.
+        let text = "Pues asi rollo militar pero divertido, como el perro de Brawl Stars xD y que sea muy gracioso, con gorra y botas";
+        for width in [452.0f32, 300.0, 228.0, 131.0] {
+            for px in [11.0f32, 13.0, 14.0, 16.0] {
+                let m = t.lay_out(&LayoutKey::new(text, &Style::new(px, crate::scene::color(1.0, 1.0, 1.0)), Some(width)));
+                assert!(m.lines.len() > 1);
+                for l in &m.lines {
+                    let end = l.cursors.last().unwrap().1;
+                    assert!(end <= width + 0.5, "at {px} px in {width}: a line ends at {end}");
+                }
+            }
         }
     }
 
