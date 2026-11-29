@@ -555,7 +555,10 @@ impl Typesetter {
             lines.push(TextLine { top: run.line_top, bottom: run.line_top + run.line_height, cursors: line });
             if run.line_i == 0 && cursors.is_empty() {
                 cursors = run.glyphs.iter().enumerate().map(|(k, g)| (g.start, x_of(k, g))).collect();
-                cursors.push((c.text.len(), line_w));
+                // The end is where its last letter ends, not the line's width: hinted,
+                // letters advance by whole pixels and the width cosmic-text gives does not,
+                // so the cursor at the end drifted from the text as it grew.
+                cursors.push((c.text.len(), end.map_or(line_w, |e| e.1)));
                 cursors.sort_by_key(|k| k.0);
             }
             w = w.max(line_w);
@@ -2351,6 +2354,22 @@ mod tests {
         let mut seen: Vec<[f32; 3]> = m.glyphs.iter().map(|g| colour_of(g, &paints, ink)).collect();
         seen.dedup();
         assert_eq!(seen, vec![ink, blue, ink, green], "in that order along the line");
+    }
+
+    #[test]
+    fn the_cursor_at_the_end_is_where_the_last_letter_ends() {
+        let mut t = Typesetter::new();
+        // Hinted, letters advance by whole pixels and the width cosmic-text gives the
+        // line does not: the cursor at the end went by that width, away from the text.
+        for family in [None, Some("DejaVu Sans Mono")] {
+            let text = "hola que tal estamos probando el cursor aqui";
+            let key = LayoutKey::new(text, &Style::new(14.0, crate::scene::color(1.0, 1.0, 1.0)), None);
+            let m = t.lay_out(&key.familied(family.map(crate::scene::intern)));
+            let last = m.glyphs.iter().max_by_key(|g| g.at).unwrap();
+            let end = m.x_at_byte(text.len());
+            assert!((end - (last.rect[0] + last.rect[2])).abs() < 1.5, "{family:?}: the cursor at {end}, the last letter ends at {}", last.rect[0] + last.rect[2]);
+            assert_eq!(end, m.caret_at(text.len()).0, "one line and several say the same");
+        }
     }
 
     #[test]
