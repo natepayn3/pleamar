@@ -1,4 +1,4 @@
-// expect: error «`max` goes from 1 to 1024 rows»
+// expect: error «`max` goes from 1 to 1024 rows: each one is seven facts and two texts»
 scene Walk {
     surface { size: 200, 100 }
     zone box save { from: 0, 0; size: 80, 40 }

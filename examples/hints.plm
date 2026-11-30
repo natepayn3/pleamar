@@ -29,7 +29,7 @@ scene Hints {
     text said { at: 288, 40; anchor: left center; size: 14; color: #9ed6bd }
 
     // Every zone of this group —the three buttons and the card— by its letters.
-    // `max:` is how many labels fit in the model: two facts each.
+    // `max:` is how many labels fit in the model: seven facts and two texts each.
     hints walk { keys: "asdfghjkl"; wait: 900ms; max: 64 }
 
     // What it publishes: where each label goes (already kept apart), the chord

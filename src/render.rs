@@ -2971,8 +2971,9 @@ pub fn run(
             zone_memo.update(&scene, &facts, &props, &draw.hidden, &absent, check_shortcuts);
             // Whatever it offered must still be there: a zone that went away —the panel closed,
             // the page changed, a row scrolled out— would be pressed blind, and its badge would
-            // stay painted over something else. One gone and the walking ends, badges and all
-            // (unpublished next round by `take_stopped`), and the keyboard it asked for is let go.
+            // stay painted over something else. Most of it gone (the panel closed) and the walking
+            // ends, badges and all (unpublished next round by `take_stopped`), and the keyboard it
+            // borrowed is given back; a few gone, it is walked again once the rest settle (below).
             if walking.on() {
                 let dead = walking.zones().iter().filter(|k| !zone_memo.live.get(**k).copied().unwrap_or(false)).count();
                 if dead * 2 > walking.zones().len() {
@@ -3580,22 +3581,22 @@ pub fn run(
             }
         }
 
-            if walking.on() && let Some(h) = walking.current() {
-                let now: Vec<Option<[f32; 4]>> = walking.zones().iter().map(|k| zone_memo.bounds.get(*k).copied().flatten()).collect();
-                if now != hint_seen {
-                    hint_seen = now;
-                    hint_moved = true;
-                } else if hint_moved {
-                    hint_moved = false;
-                    let limit = scene.hints.get(h).and_then(|x| x.model.as_ref()).map_or(16, |m| m.rows.len());
-                    let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
-                    let cut = crate::gpu::clip_rects(&scene, Ctx { props: &props, facts: &facts, seen: None });
-                    if walking.start(&scene, h, &zone_memo.live, &zone_memo.bounds, &cut, &shown, limit) > 0 {
-                        crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
-                        eprintln!("hints · walked again (what it offered settled)");
-                    }
+        if walking.on() && let Some(h) = walking.current() {
+            let now: Vec<Option<[f32; 4]>> = walking.zones().iter().map(|k| zone_memo.bounds.get(*k).copied().flatten()).collect();
+            if now != hint_seen {
+                hint_seen = now;
+                hint_moved = true;
+            } else if hint_moved {
+                hint_moved = false;
+                let limit = scene.hints.get(h).and_then(|x| x.model.as_ref()).map_or(16, |m| m.rows.len());
+                let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
+                let cut = crate::gpu::clip_rects(&scene, Ctx { props: &props, facts: &facts, seen: None });
+                if walking.start(&scene, h, &zone_memo.live, &zone_memo.bounds, &cut, &shown, limit) > 0 {
+                    crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
+                    eprintln!("hints · walked again (what it offered settled)");
                 }
             }
+        }
 
         // The keyboard, only while the scene wants it: a closed launcher cannot
         // keep it. And if it asked for the focus for a field without having it,

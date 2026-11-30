@@ -2071,8 +2071,10 @@ says `key` (the letters still to type, shortened as they are typed), `x` and `y`
 and of the zone it names), `target` (the zone's name), `lit` (1 while the row's
 chord still starts with what has been typed) and the zone's own box, `zx`, `zy`,
 `w` and `h`, so a thin line can go back from the label to what it marks.
-`walk.count` says how many there are. It costs two facts per row, `max: 64` of
-them unless said otherwise.
+`walk.count` says how many there are. Each row is seven facts and two texts,
+`max: 64` of them unless said otherwise, and what the scene draws for each row
+(the `for`) is in the scene whether the walking is on or not: keep `max` to what
+the panel can show.
 
 **Chords grow together.** One letter each while the zones fit in `keys:`, then
 two, then three, and never a mix of lengths: a half-typed prefix has to light a
@@ -2080,8 +2082,23 @@ whole family, and `aa` is never a chord —a held key would fire it—. Zones ar
 offered in reading order, so the first letters are the ones a person sees first.
 
 **What it will not offer.** A zone the scene clips away —a page scrolled takes a
-whole section out of its `clip`—, one that is not active, and the ones named in
-`except:`. Neither does it offer what is not in its group.
+whole section out of its `clip`—, one on a page asleep (`include … while`), one
+that is not active, and the ones named in `except:` (a name there that is no zone
+of the group is an error). Neither does it offer what is not in its group.
+
+**Its keys.** With `keyboard: on_demand`, the copy it walks borrows the keyboard
+for as long as it lasts and gives it back when it ends, however it ends: a chord,
+Escape, its name emitted again, most of what it offered gone, the scene read
+again, or the keyboard taken by another window for more than 300 ms. A chord is a
+person's press: it reaches what is kept from agents (`agent: no`). Keys with
+Ctrl, Alt or Super, and the ones that write no letter or digit (Return, Tab, the
+arrows, the space), go on as they would with it off: a Return reaches a field
+that has the cursor.
+
+**Its name.** It is a model's (`walk.count`, `walk.0.key`): a `hints` cannot share
+it with a model, a fact, a text or another `hints`, nor be called `screens`, the
+monitors' own. It is a signal's too: an `event` or a rule `on walk` of that name
+is the same signal, and hears it start and stop.
 
 ```plm
 scene Walk {

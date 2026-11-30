@@ -3217,14 +3217,15 @@ impl<'a> Compiler<'a> {
         }
         // What the scene draws: a model of its own, under the element's name,
         // so `for h in walk` works as any other list does. Its rows are the
-        // chords the engine will fill, and they cost two properties each — but
-        // only `count` of them are read or drawn, so room is nearly free.
+        // chords the engine will fill, seven facts and two texts each; only
+        // `count` of them are filled, but what the scene draws for each row is
+        // there all the same, so `max` is best kept to what a panel can show.
         let capacity = match p.get_mut("max") {
             Some(c) => {
                 let rows_wanted = c.num()? as usize;
                 c.expect_end()?;
                 if !(1..=1024).contains(&rows_wanted) {
-                    return Err(CompileError::at(n.line, n.col, "`max` goes from 1 to 1024 rows: each one costs two properties of the scene, and every copy of the scene pays for all of them"));
+                    return Err(CompileError::at(n.line, n.col, "`max` goes from 1 to 1024 rows: each one is seven facts and two texts of the scene, and every copy of the scene pays for all of them"));
                 }
                 rows_wanted
             }
@@ -9350,6 +9351,9 @@ impl<'a> Compiler<'a> {
         // called `screens` has the same name for its own count, and its rows were cut to the monitors (#167).
         if name == "screens" {
             return Err(CompileError::at(n.line, n.col, "`screens` is the monitors' own name (`screens.count` is how many show something), so a model cannot be called that: its rows would be cut to the number of monitors. Call it `rows` or `cards`"));
+        }
+        if self.hint_names.contains(&name) {
+            return Err(CompileError::at(n.line, n.col, format!("there is already a `hints` called '{name}', and its rows are a model of that name. Give one of them another name")));
         }
         let capacity = if c.word("max") { c.num()? as usize } else { 16 };
         c.expect_end()?;
