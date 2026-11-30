@@ -80,12 +80,17 @@ impl Walking {
     /// `live` and `bounds` are the render's own memo: the same answer the mouse
     /// gets, so a hint is never offered over something a hand could not press.
     /// It answers how many zones it found; with none it does not start.
-    pub fn start(&mut self, scene: &Scene, h: usize, live: &[bool], bounds: &[Option<[f32; 4]>], shown: &[[f32; 4]], limit: usize) -> usize {
+    pub fn start(&mut self, scene: &Scene, h: usize, live: &[bool], bounds: &[Option<[f32; 4]>], cut: &[Option<[f32; 4]>], shown: &[[f32; 4]], limit: usize) -> usize {
         let hint = &scene.hints[h];
         let mut zones: Vec<usize> = (0..scene.zones.len())
             .filter(|k| hint.instrs.contains(&scene.zones[*k].at))
             .filter(|k| live.get(*k).copied().unwrap_or(false))
             .filter(|k| bounds.get(*k).copied().flatten().is_some())
+            //  A zone the scene clips away is alive but cannot be reached: what it marks is not
+            //  drawn (a page scrolled, a whole section gone). Its badge would sit over something
+            //  else, so it is not offered. `cut` is the rect each instruction is clipped to, and
+            //  the middle of the zone is what has to fall inside it.
+            .filter(|k| in_sight(cut, scene.zones[*k].at, bounds[*k].unwrap_or([0.0; 4])))
             .filter(|k| {
                 let z = &scene.zones[*k];
                 let word = role_word(role_of(scene, *k, z));
@@ -265,6 +270,20 @@ impl Walking {
 
     pub fn box_of(&self, i: usize) -> Option<[f32; 4]> {
         self.boxes.get(i).copied()
+    }
+}
+
+/// Whether what a zone marks is drawn: the middle of its box has to fall inside
+/// the rect its instruction is clipped to, when it is clipped at all. A page that
+/// scrolled takes a whole section out of its `clip`; those zones stay alive, but
+/// nothing of them is seen, so the walking does not offer them.
+fn in_sight(cut: &[Option<[f32; 4]>], at: usize, b: [f32; 4]) -> bool {
+    match cut.get(at) {
+        Some(Some(r)) => {
+            let (cx, cy) = ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+            cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]
+        }
+        _ => true,
     }
 }
 
@@ -523,6 +542,17 @@ mod tests {
 
     fn keys(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn a_zone_the_clip_leaves_out_is_not_in_sight() {
+        // A page scrolled: its section is alive but outside the `clip` of the page.
+        let cut = vec![None, Some([0.0, 100.0, 400.0, 500.0])];
+        assert!(in_sight(&cut, 0, [10.0, 20.0, 90.0, 80.0]), "with no clip, it is all in sight");
+        assert!(in_sight(&cut, 1, [10.0, 120.0, 90.0, 180.0]), "inside the clip");
+        assert!(!in_sight(&cut, 1, [10.0, 20.0, 90.0, 80.0]), "above it: out of sight");
+        assert!(!in_sight(&cut, 1, [10.0, 600.0, 90.0, 660.0]), "below it: out of sight");
+        assert!(in_sight(&cut, 7, [10.0, 20.0, 90.0, 80.0]), "no instruction, nothing clips");
     }
 
     #[test]

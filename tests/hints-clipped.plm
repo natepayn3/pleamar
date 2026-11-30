@@ -1,0 +1,27 @@
+// expect: ok
+// A list of six buttons in a clip that shows the first three: the three below it are alive
+// but out of sight, and `hints` neither offers nor presses them (`tests/hints_walk.rs`).
+scene Clipped {
+    surface { size: 420, 300 }
+    fact got = 0
+    group {
+        clip box { from: 20, 20; size: 200, 130 }
+        zone box b1 { from: 30, 30; size: 180, 30; label: "B1" }
+        zone box b2 { from: 30, 70; size: 180, 30; label: "B2" }
+        zone box b3 { from: 30, 110; size: 180, 30; label: "B3" }
+        zone box b4 { from: 30, 160; size: 180, 30; label: "B4" }
+        zone box b5 { from: 30, 200; size: 180, 30; label: "B5" }
+        zone box b6 { from: 30, 240; size: 180, 30; label: "B6" }
+    }
+    on press b1 { got = 1 }
+    on press b2 { got = 2 }
+    on press b3 { got = 3 }
+    on press b4 { got = 4 }
+    on press b5 { got = 5 }
+    on press b6 { got = 6 }
+    hints walk { keys: "asdfgh"; max: 16 }
+    for h in walk {
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+        text "{upper(h.key)}" { at: h.x, h.y; anchor: center; size: 10; color: #10161a }
+    }
+}

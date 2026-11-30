@@ -2481,11 +2481,12 @@ pub fn run(
                 };
                 // (n, the copy, whether it has the keyboard)
                 let mut best: Option<(usize, usize, bool)> = None;
+                let cut = crate::gpu::clip_rects(&scene, Ctx { props: &props, facts: &facts, seen: None });
                 for h in 0..scene.hints.len() {
                     if scene.hints[h].signal != sig {
                         continue;
                     }
-                    let n = walking.start(&scene, h, &live, &bounds, &shown, limit_of(h));
+                    let n = walking.start(&scene, h, &live, &bounds, &cut, &shown, limit_of(h));
                     if n == 0 {
                         continue;
                     }
@@ -2502,7 +2503,7 @@ pub fn run(
                     Some((n, h, _)) => {
                         // Started once more for the copy that won: the loop above
                         // left the last one it tried as the walking's own.
-                        walking.start(&scene, h, &live, &bounds, &shown, limit_of(h));
+                        walking.start(&scene, h, &live, &bounds, &cut, &shown, limit_of(h));
                         hint_seen.clear();
                         hint_moved = false;
                         // The walking needs the keyboard: with `on_demand` the compositor only
@@ -3529,7 +3530,8 @@ pub fn run(
                     hint_moved = false;
                     let limit = scene.hints.get(h).and_then(|x| x.model.as_ref()).map_or(16, |m| m.rows.len());
                     let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
-                        if walking.start(&scene, h, &zone_memo.live, &zone_memo.bounds, &shown, limit) > 0 {
+                    let cut = crate::gpu::clip_rects(&scene, Ctx { props: &props, facts: &facts, seen: None });
+                    if walking.start(&scene, h, &zone_memo.live, &zone_memo.bounds, &cut, &shown, limit) > 0 {
                         crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
                         eprintln!("hints · walked again (what it offered settled)");
                     }

@@ -7174,6 +7174,45 @@ impl Sheet {
 /// Header, frame history and, at the end, the lens: whether there is a background to show.
 pub const N_UNIFORMS: usize = 8 + 120 + 4 + 4 + 4;
 
+/// The rect each instruction is clipped to —the intersection of the clips open
+/// where it starts— or `None` where nothing clips. What falls outside is not drawn, so a
+/// zone whose middle is out is out of sight, however alive it is.
+pub fn clip_rects(scene: &crate::scene::Scene, c: Ctx) -> Vec<Option<[f32; 4]>> {
+    let mut out = vec![None; scene.instrs.len()];
+    let mut transforms: Vec<Affine> = Vec::new();
+    let mut clips: Vec<[f32; 4]> = Vec::new();
+    let mut points: Vec<f32> = Vec::new();
+    for (i, instr) in scene.instrs.iter().enumerate() {
+        //  What is in force where the instruction starts: a zone that paints nothing is placed at
+        //  the instruction after it, which may be the very one that closes its clip.
+        out[i] = clips.last().copied();
+        match instr {
+            Instr::Transform(Some(t)) => {
+                let above = transforms.last().copied().unwrap_or(Affine::IDENTITY);
+                transforms.push(above.mul(t.affine(c)));
+            }
+            Instr::Transform(None) => {
+                transforms.pop();
+            }
+            Instr::Clip(Some((shape, margin))) => {
+                let mut p = shape.flatten_into(c, &mut points);
+                p.affine = transforms.last().copied().unwrap_or(Affine::IDENTITY);
+                //  A clip whose shape says nothing clips nothing: it counts as the whole plane.
+                let b = p.shrink(*margin).bounds().unwrap_or([f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY]);
+                clips.push(match clips.last() {
+                    Some(a) => [b[0].max(a[0]), b[1].max(a[1]), b[2].min(a[2]), b[3].min(a[3])],
+                    None => b,
+                });
+            }
+            Instr::Clip(None) => {
+                clips.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// How many samples a side an image or a window drawn smaller may take
 /// (`docs/minify.md`; `shape.wgsl`'s `minify_taps` decides how many it needs):
 /// 4, or 2 on an area larger than `PLEAMAR_MINIFY_AREA` screen pixels (a
