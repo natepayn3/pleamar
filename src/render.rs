@@ -2485,7 +2485,9 @@ pub fn run(
                 eprintln!("hints · off");
             } else {
                 let c = Ctx { props: &props, facts: &facts, seen: None };
-                let absent: Vec<std::ops::Range<usize>> = scene.spans.iter().filter(|t| scene.surfaces.get(t.surface).is_some_and(|s| s.instance > 0) && !sheets.iter().any(|l| l.view.surface == t.surface)).map(|t| t.instrs.clone()).collect();
+                // What is not there: another monitor's copy that is not shown, and a page asleep
+                // (`include … while`), whose zones a hand cannot reach either.
+                let absent: Vec<std::ops::Range<usize>> = scene.spans.iter().filter(|t| scene.surfaces.get(t.surface).is_some_and(|s| s.instance > 0) && !sheets.iter().any(|l| l.view.surface == t.surface)).map(|t| t.instrs.clone()).chain(scene.pages_asleep(c).into_iter().map(|p| p.instrs.clone())).collect();
                 let (live, bounds) = ZoneMemo::fresh(&scene, c, &draw.hidden, &absent);
                 let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
                 let limit_of = |h: usize| scene.hints[h].model.as_ref().map_or(16, |m| m.rows.len());
@@ -2522,7 +2524,9 @@ pub fn run(
                         // Started once more for the copy that won: the loop above
                         // left the last one it tried as the walking's own.
                         walking.start(&scene, h, &live, &bounds, &cut, &shown, limit_of(h));
-                        hint_seen.clear();
+                        // Its boxes as they are now: emptied, the next round took them all for
+                        // moved and walked it again for nothing (forgetting a first letter typed).
+                        hint_seen = walking.zones().iter().map(|k| bounds.get(*k).copied().flatten()).collect();
                         hint_moved = false;
                         // The walking needs the keyboard: with `on_demand` the compositor only
                         // gives it with a click, and a walk started from a key bind has had

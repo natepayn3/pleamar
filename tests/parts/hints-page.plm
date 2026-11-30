@@ -1,0 +1,5 @@
+// A page with a button of its own, for `hints-page-asleep.plm`.
+part HintsPage {
+    zone box inpage { from: 30, 90; size: 160, 36; label: "In the page" }
+    on press inpage { got = 2 }
+}

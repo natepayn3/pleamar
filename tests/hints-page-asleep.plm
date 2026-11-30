@@ -1,0 +1,15 @@
+// expect: ok
+// A page asleep (`include … while` whose condition does not hold): its button is not there,
+// and `hints` does not offer it (`tests/hints_walk.rs`).
+scene PageAsleep {
+    surface { size: 420, 200 }
+    fact got = 0
+    fact open = false
+    zone box ok { from: 30, 30; size: 160, 36; label: "OK" }
+    on press ok { got = 1 }
+    include "parts/hints-page.plm" while open
+    hints walk { keys: "asdf"; max: 8 }
+    for h in walk {
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+    }
+}

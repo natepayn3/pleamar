@@ -130,3 +130,30 @@ fn a_chord_presses_what_is_kept_for_a_person() {
     assert!(!said.contains("for a person's hand"), "{said}");
     assert_eq!(frames.last().unwrap()[0], 1.0, "`a` pressed the zone kept for a person: {said}");
 }
+
+#[test]
+#[ignore = "films with a graphics card (a minute in debug on a software one); run with --ignored"]
+fn a_still_panel_is_walked_once() {
+    if !has_card() {
+        eprintln!("no graphics card: not filmed");
+        return;
+    }
+    // Nothing moves: what it offered was taken for moved on the round after it started, and
+    // walked again (a first letter typed in between was forgotten).
+    let (_, said) = film("hints-person.plm", "got", "emit:walk@300");
+    assert!(said.contains("hints · 2 zones"), "{said}");
+    assert!(!said.contains("walked again"), "{said}");
+}
+
+#[test]
+#[ignore = "films with a graphics card (a minute in debug on a software one); run with --ignored"]
+fn a_page_asleep_is_not_walked() {
+    if !has_card() {
+        eprintln!("no graphics card: not filmed");
+        return;
+    }
+    // The page's button is not there: one zone, the scene's, and `s` (the page's, before) is none.
+    let (frames, said) = film("hints-page-asleep.plm", "got", "emit:walk@300 key:s@800");
+    assert!(said.contains("hints · 1 zones · a"), "{said}");
+    assert_eq!(frames.last().unwrap()[0], 0.0, "{said}");
+}
