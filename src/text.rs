@@ -1297,16 +1297,8 @@ impl Typesetter {
         self.clear(self.scale);
         // All of it is seen: the atlas grows for it as it is packed, in this same pass.
         self.live_seen_px = working.live.iter().map(|(_, size)| self.live_area(*size)).sum();
-        // Text gets space before pictures. Old covers, search results and
-        // animated font sizes are not part of the new generation.
-        let layouts = working.layouts.iter().map(|key| (key.clone(), Arc::new(self.lay_out(key)))).collect();
-        let (images, animations) = self.load_images(images);
-        let live = working.live.iter().map(|(name, size)| {
-            let (base, version) = live_name(name);
-            let slot = self.load_live(base, *size, None);
-            ((base.to_owned(), *size), (slot, version.to_owned()))
-        }).collect();
-        // What is kept for the next rebuild: what this one put in, that is, what is seen.
+        // Of what was kept, only what is seen stays, before it is put back: what scrolled away
+        // would leave no room to keep what came into sight.
         let seen: HashSet<(std::path::PathBuf, (u32, u32))> = working
             .live
             .iter()
@@ -1318,6 +1310,15 @@ impl Typesetter {
             .collect();
         self.live_kept.retain(|k, _| seen.contains(k));
         self.live_kept_bytes = self.live_kept.values().map(|(_, _, p)| p.len()).sum();
+        // Text gets space before pictures. Old covers, search results and
+        // animated font sizes are not part of the new generation.
+        let layouts = working.layouts.iter().map(|key| (key.clone(), Arc::new(self.lay_out(key)))).collect();
+        let (images, animations) = self.load_images(images);
+        let live = working.live.iter().map(|(name, size)| {
+            let (base, version) = live_name(name);
+            let slot = self.load_live(base, *size, None);
+            ((base.to_owned(), *size), (slot, version.to_owned()))
+        }).collect();
         Snapshot { layouts, images, animations, live }
     }
 
