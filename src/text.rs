@@ -1603,6 +1603,11 @@ impl Texts {
         self.scale
     }
 
+    /// Whether texts or pictures asked of the workshop have not arrived yet.
+    pub fn awaited(&self) -> bool {
+        !self.requested.is_empty() || !self.live_requested.is_empty() || self.rebuilding
+    }
+
     /// A job for the workshop, counted (see `workshop_idle`).
     fn to_workshop_send(&self, job: Job) -> Result<(), std::sync::mpsc::SendError<Job>> {
         JOBS_SENT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);

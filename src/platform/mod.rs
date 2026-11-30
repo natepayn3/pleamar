@@ -1520,6 +1520,9 @@ pub fn release_memory() {
 pub trait PlatformWindow: Send {
     /// Where the mouse gets in: only through these boxes, in logical pixels.
     fn update_input_region(&self, boxes: &[[i32; 4]]);
+    /// The smallest its window may be made from now on, in the system's logical pixels: a
+    /// window's `min_size:` as its `zoom:` makes it (see `Surface::zoom`). Not a window, nothing.
+    fn set_min_size(&self, _size: (u32, u32)) {}
     /// Of those boxes, the ones whose zones yield (`yields:`): a window manager
     /// that puts programs' widgets under its scene gives those the press first
     /// there. Nothing to do anywhere else.

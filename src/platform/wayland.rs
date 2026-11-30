@@ -976,6 +976,15 @@ fn keyboard_interactivity(t: Keyboard) -> KeyboardInteractivity {
 }
 
 impl PlatformWindow for WaylandWindow {
+    /// A window's smallest, from now on (`min_size:` under a `zoom:`): the compositor keeps to it
+    /// from its next stretch.
+    fn set_min_size(&self, size: (u32, u32)) {
+        if let Some(t) = &self.toplevel {
+            t.set_min_size(size.0 as i32, size.1 as i32);
+            self.commit();
+        }
+    }
+
     fn update_input_region(&self, boxes: &[[i32; 4]]) {
         if let Ok(region) = Region::new(&self.compositor) {
             for c in boxes {

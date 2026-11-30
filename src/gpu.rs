@@ -4049,7 +4049,14 @@ pub struct Sheet {
     kept_used: std::time::Instant,
     pub name: String,
     pub mhz: i32,
+    /// Real pixels per logical one it is painted at: the monitor's scale (`own_scale`) times its
+    /// surface's `zoom:`.
     pub scale: f32,
+    /// What the system says it is: its scale, and its size in its logical pixels. With a zoom
+    /// the scene measures it `zoom` times smaller (`view.size`), and paints it that much finer.
+    pub own_scale: f32,
+    pub own_size: (f32, f32),
+    pub zoom: f32,
     /// The one that waits for the screen and sets the pace; the others do not block.
     pub drives_pace: bool,
     /// Whether its surface is open now. A closed one does not set the pace
@@ -5397,7 +5404,7 @@ impl Gpu {
         });
         let (layer_views, layer_group) = Self::make_layers(&self.device, &self.pipeline, self.format, 1, 1, 1);
         let mut l = Sheet {
-            id: n.id, frame_no: 0, painted_as: Vec::new(), damage_log: Default::default(), known_as: (0, (0, 0)), kept: None, kept_used: crate::clock::now(), name: n.name, mhz: n.mhz, scale: n.scale, drives_pace: true, open: true, unseen: false, missed: 0, cleared: false, view: n.view,
+            id: n.id, frame_no: 0, painted_as: Vec::new(), damage_log: Default::default(), known_as: (0, (0, 0)), kept: None, kept_used: crate::clock::now(), name: n.name, mhz: n.mhz, scale: n.scale, own_scale: n.scale, own_size: n.view.size, zoom: 1.0, drives_pace: true, open: true, unseen: false, missed: 0, cleared: false, view: n.view,
             target: n.target, spare: None, window: n.window, px: (0, 0), uniforms, uniform_group, layer_views, layer_group, soft: Default::default(), layers: 0, layers_used: crate::clock::now(), blur_rects: Vec::new(), lens: None, own: None, own_used: crate::clock::now(), wants_lens: false, capture: BackdropCapture::Idle, glass_box: None, glass_rects: Vec::new(), glass_src: Vec::new(), asked_box: [0; 4], capture_asked: std::time::Instant::now(), rate_last: None, capture_taken: long_ago(), capture_owed: false, capture_forced: false, captures_lost: 0, glass_grew: false, watch_replaced: false, owed_damage: Vec::new(), painted_now: false, painted: None, input_region: vec![[-1, -1, -1, -1]], presented: false, keyboard_mode: None,
         };
         // Frames of our own where the platform makes them, so the compositor
@@ -7076,12 +7083,27 @@ impl Sheet {
     /// Where the mouse gets in. The rest of the surface, even if it is its
     /// own, lets the click through to what is underneath.
     pub fn update_input_region(&self, rects: &[[i32; 4]]) {
-        self.window.update_input_region(rects);
+        self.window.update_input_region(&self.zoomed(rects));
     }
 
     /// Of those, where what is below gets the press first (`yields:`).
     pub fn update_yielding_region(&self, rects: &[[i32; 4]]) {
-        self.window.update_yielding_region(rects);
+        self.window.update_yielding_region(&self.zoomed(rects));
+    }
+
+    /// Boxes in the scene's units on this sheet, from its corner, as the system measures
+    /// them: with a zoom, that many times bigger (rounded outwards).
+    pub fn zoomed(&self, rects: &[[i32; 4]]) -> Vec<[i32; 4]> {
+        let z = self.zoom;
+        if (z - 1.0).abs() < 1e-4 {
+            return rects.to_vec();
+        }
+        rects.iter().map(|r| [(r[0] as f32 * z).floor() as i32, (r[1] as f32 * z).floor() as i32, (r[2] as f32 * z).ceil() as i32, (r[3] as f32 * z).ceil() as i32]).collect()
+    }
+
+    /// The smallest its window may be made, in the system's logical pixels (`min_size:` with a zoom).
+    pub fn set_min_size(&self, size: (u32, u32)) {
+        self.window.set_min_size(size);
     }
 
     pub fn cursor(&self, c: Cursor) {
@@ -7133,7 +7155,7 @@ impl Sheet {
     }
 
     pub fn update_blur_region(&self, rects: &[[i32; 4]]) {
-        self.window.update_blur_region(rects);
+        self.window.update_blur_region(&self.zoomed(rects));
     }
 
     /// The compositor carries or stretches its window (`handle: self`).

@@ -472,6 +472,7 @@ struct Compiler<'a> {
     pending_levels: Vec<(usize, Level, &'a [Token], (usize, usize))>,
     /// `reserve: n while expr`: read at the end, like the levels.
     pending_reserves: Vec<(usize, &'a [Token], (usize, usize))>,
+    pending_zooms: Vec<(usize, &'a [Token], (usize, usize))>,
     /// `margin: y, 0, 0, x` with something that changes in it: read at the end too.
     pending_margins: Vec<(usize, &'a [Token], (usize, usize))>,
     /// Each surface's own `keyboard: … while` condition, read at the end.
@@ -712,7 +713,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
             other => unreachable!("'{other}' is in the vocabulary, but it has no stiffness or damping"),
         })).collect(),
         under: Vec::new(), candidates: Vec::new(), zparents: vec![0], next_zparent: 1, zblock: None, rules: Vec::new(), errors: Vec::new(), declared: Vec::new(), symbols, noting: Default::default(), scratch: Default::default(), resolved_name: Default::default(), used: Default::default(), current_class: String::new(),
-        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: HashSet::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: HashMap::default(), boundary_of: HashMap::default(), permissions_of: HashMap::default(), pass: 0, next_origin: 0.0, values: HashMap::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: HashMap::default(), copies: 0, let_props: HashMap::default(), copy_props: Default::default(), later_copy: false, twins: HashMap::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: HashMap::default(), arrays: HashMap::default(), elements: HashMap::default(), hoisted: HashSet::default(), in_hoisted: 0, hoisting: None, top: &[], rows: HashSet::default(), fold_scope: None, turns: HashMap::default(), folds: HashMap::default(), image_sites: HashMap::default(), type_index: Default::default(),
+        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: HashSet::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: HashMap::default(), boundary_of: HashMap::default(), permissions_of: HashMap::default(), pass: 0, next_origin: 0.0, values: HashMap::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: HashMap::default(), copies: 0, let_props: HashMap::default(), copy_props: Default::default(), later_copy: false, twins: HashMap::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: HashMap::default(), arrays: HashMap::default(), elements: HashMap::default(), hoisted: HashSet::default(), in_hoisted: 0, hoisting: None, top: &[], rows: HashSet::default(), fold_scope: None, turns: HashMap::default(), folds: HashMap::default(), image_sites: HashMap::default(), type_index: Default::default(),
         page_defs: Vec::new(), page_of_file: Vec::new(), page_names: HashMap::default(), page_parts: HashSet::default(), page_reach: Default::default(), open_pages: Vec::new(),
     };
     // Two facts that always exist: what the surface really measures. The
@@ -987,6 +988,24 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
                 }
             }
             s.keyboard_while = s.keyboard_when.is_some() || scene_when;
+        }
+    }
+    // `zoom: ui_zoom`: read at the end, when every fact is known; every copy of the surface has it.
+    for (which, tokens, (l, col)) in std::mem::take(&mut o.pending_zooms) {
+        o.scopes.clear();
+        let mut c = Cur::new(tokens, l, col);
+        match o.expr(&mut c) {
+            Ok(e) => {
+                if let Some(z) = e.constant().filter(|z| !(z.is_finite() && *z > 0.0)) {
+                    o.errors.push(CompileError::at(l, col, format!("a zoom is how much bigger it is drawn, above 0 (1 is as it is): not {z}")));
+                    continue;
+                }
+                let owner = o.e.surfaces[which].name.clone();
+                for s in o.e.surfaces.iter_mut().filter(|s| s.name == owner) {
+                    s.zoom = Some(e.clone());
+                }
+            }
+            Err(f) => o.errors.push(f),
         }
     }
     for (which, tokens, (l, col)) in std::mem::take(&mut o.pending_reserves) {
@@ -5900,6 +5919,7 @@ impl<'a> Compiler<'a> {
         self.pending_surfaces.iter_mut().for_each(|p| up(&mut p.0));
         self.pending_levels.iter_mut().for_each(|p| up(&mut p.0));
         self.pending_reserves.iter_mut().for_each(|p| up(&mut p.0));
+        self.pending_zooms.iter_mut().for_each(|p| up(&mut p.0));
         self.pending_margins.iter_mut().for_each(|p| up(&mut p.0));
         self.pending_keyboards.iter_mut().for_each(|p| up(&mut p.0));
         self.pending_rates.iter_mut().for_each(|p| up(&mut p.0));
@@ -6213,6 +6233,11 @@ impl<'a> Compiler<'a> {
                 return Err(CompileError::at(n.line, n.col, format!("a min_size is no bigger than the size the window opens at ({}, {})", s.width, s.height)));
             }
             s.min_size = Some((w, h));
+        }
+        // `zoom: ui_zoom`: everything on it that much bigger, worked out while it runs.
+        if let Some(c) = p.get_mut("zoom") {
+            self.pending_zooms.push((which, &c.tokens[c.i..], c.pos()));
+            c.i = c.tokens.len();
         }
         if let Some(c) = p.get_mut("keyboard") {
             s.keyboard = match c.one_of(vocab::KEYBOARD_MODES, "how the keyboard is asked for")?.as_str() {
@@ -9951,9 +9976,20 @@ impl<'a> Compiler<'a> {
                 }
                 // `on key Escape`, `on key Ctrl+k`: the name can carry a `+`.
                 "key" => {
-                    let mut name = c.id("the name of a key: Escape, Return, a, Ctrl+k…")?;
+                    // A digit is a key too (`on key Ctrl+0`, `on key 1`): xkb names it so.
+                    let part = |c: &mut Cur, what: &str| -> R<String> {
+                        if let Some(TokenKind::Num(v)) = c.peek() {
+                            let v = *v;
+                            if v.fract() == 0.0 && (0.0..=9.0).contains(&v) {
+                                c.i += 1;
+                                return Ok(format!("{}", v as u32));
+                            }
+                        }
+                        c.id(what)
+                    };
+                    let mut name = part(c, "the name of a key: Escape, Return, a, 1, Ctrl+k…")?;
                     while c.sym("+") {
-                        name = format!("{name}+{}", c.id("the key")?);
+                        name = format!("{name}+{}", part(c, "the key")?);
                     }
                     Trigger::Key(key_combo(&name))
                 }

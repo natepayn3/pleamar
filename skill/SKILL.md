@@ -281,6 +281,10 @@ scene Notices {
   it) and `self.can_minimize` (hide «–» where windows are never put away): `examples/own-frame.plm`;
   a `popup` can take the keyboard (`keyboard: true`, Escape closes it) and open
   out of another (`parent: menu`).
+- **An interface people can make bigger** (0.13): `zoom: ui_zoom` on the surface draws everything that
+  many times bigger, letters re-laid sharp, pointer and zones with it; `screen.width` is the window
+  divided by the zoom, so the layout just gets less room. Ctrl +/−/0 are `on key Ctrl+equal`,
+  `Ctrl+minus`, `Ctrl+0` stepping a fact the logic keeps: `examples/zoom.plm`.
 - **Ready pieces**: `import "pleamar:ui"` brings `Button`, `Switch`, `Tabs`,
   `Select`, `Slider`, `Checkbox`, `Menu`/`MenuItem`, `Table`/`TableRow`,
   `Tooltip`, `Toast`, `Chip`, `Avatar`, `Card`, `Tile`… with a theme you can

@@ -2,6 +2,17 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **Language 0.13 (exp2): a window drawn bigger, letters and all.**
+  `surface { …; zoom: ui_zoom }` draws everything on a surface that many times
+  bigger —layout, letters laid out again sharp at their size, pictures, where
+  the pointer is and what it reaches—, read while it runs: change the fact and
+  it lays out again in the same round, without loading the scene again. To the
+  scene it measures that many times fewer pixels (`screen.width` is the window
+  divided by the zoom), so a responsive layout simply gets less room, and a
+  window's `min_size:` stays in the scene's pixels. Ctrl + and Ctrl − for an
+  app's interface are three `on key` rules (a digit is a key now: `Ctrl+0`) and
+  a fact. Below 100 % the letters are made at that size too: shrunk from 100 %,
+  a thin stem —the «I» of «Italiano»— came and went with where the word was.
 - **0.8.0-exp (exp2): a sheet of frames is made cell by cell.** Inline
   pictures, and `cell:` with its grid in numbers: each frame a whole number of
   real pixels, read only inside itself, so at 125 % a face from a strip no

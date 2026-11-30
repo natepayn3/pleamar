@@ -23,7 +23,7 @@ pub(crate) const PER_FILE: usize = 1_000_000;
 /// The version of the language this program understands. The first number changes
 /// when something written stops being valid; the second, when something is added. A file
 /// can say which one it needs (`language 0.1`) and find out on load, not halfway through.
-pub const VERSION: (u32, u32) = (0, 12);
+pub const VERSION: (u32, u32) = (0, 13);
 
 #[derive(Debug)]
 pub struct CompileError {
@@ -764,6 +764,38 @@ mod tests {
         assert!(files.iter().any(|f| f.ends_with("lib/demo/a.plm")), "{files:?}");
         assert!(files.iter().any(|f| f.ends_with("parts/bar.plm")), "{files:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Language 0.13: `zoom:` on a surface is an expression read while it runs —a fact, a `let`,
+    /// a `pick`—, every copy of the surface has it, and a constant that is not above 0 is refused.
+    #[test]
+    fn a_surface_is_zoomed_by_what_a_fact_says() {
+        use crate::scene::{Ctx, Expr};
+        let path = std::env::temp_dir().join(format!("pleamar-zoom-{}.plm", std::process::id()));
+        std::fs::write(&path, "language 0.13
+scene Z {
+    surface { size: 400, 300; kind: window; min_size: 200, 150; zoom: pick(zoom_i, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6) }
+    fact zoom_i = 2
+    on key Ctrl+equal { zoom_i = min(zoom_i + 1, 6) }
+    on key Ctrl+0 { zoom_i = 2 }
+}
+").unwrap();
+        let read = super::read_file(path.to_str().unwrap());
+        let (scene, _) = read.unwrap();
+        let zoom: &Expr = scene.surface().zoom.as_ref().expect("its zoom");
+        let k = scene.facts.iter().position(|f| f.0 == "zoom_i").unwrap();
+        let mut facts: Vec<f32> = scene.facts.iter().map(|f| f.1).collect();
+        let props: Vec<crate::scene::Animated> = scene.props.iter().map(|(_, x, s)| crate::scene::Animated::at(*x, *s)).collect();
+        for (i, z) in [(0.0, 0.8), (2.0, 1.0), (4.0, 1.25), (6.0, 1.6)] {
+            facts[k] = i;
+            let got = zoom.eval(Ctx { props: &props, facts: &facts, seen: None });
+            assert!((got - z).abs() < 1e-6, "zoom_i {i}: {got}, not {z} ({zoom:?}, facts {facts:?})");
+        }
+        assert!(scene.rules.iter().any(|r| matches!(&r.when, crate::scene::Trigger::Key(t) if t == "Ctrl+0")));
+        std::fs::write(&path, "language 0.13\nscene Z {\n    surface { size: 400, 300; kind: window; zoom: 0 }\n}\n").unwrap();
+        let read = super::read_file(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(read.is_err_and(|e| e.contains("a zoom is how much bigger it is drawn")));
     }
 
     /// Language 0.12: a window that draws its own frame asks for itself what its compositor's

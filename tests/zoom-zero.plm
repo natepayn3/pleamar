@@ -1,0 +1,6 @@
+// expect: error «a zoom is how much bigger it is drawn, above 0»
+language 0.13
+
+scene ZoomZero {
+    surface { size: 300, 200; kind: window; zoom: 0 }
+}

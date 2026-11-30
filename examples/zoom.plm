@@ -1,0 +1,38 @@
+// A window drawn bigger, letters and all: `zoom:` on its surface, read while it runs. The
+// buttons (or Ctrl +, Ctrl −, Ctrl 0) step `zoom_i`; the window lays out again against
+// `screen.width`, which is its size divided by the zoom, and its letters are made again at
+// their new size, sharp. Its `min_size:` stays in the scene's pixels.
+
+language 0.13
+
+scene Zoom {
+    surface { size: 560, 340; kind: window; title: "A window drawn bigger"; min_size: 360, 240; zoom: ui_zoom }
+
+    fact zoom_i = 2
+    let ui_zoom = pick(zoom_i, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6)
+    on key Ctrl+equal { zoom_i = min(zoom_i + 1, 6) }
+    on key Ctrl+plus { zoom_i = min(zoom_i + 1, 6) }
+    on key Ctrl+minus { zoom_i = max(zoom_i - 1, 0) }
+    on key Ctrl+0 { zoom_i = 2 }
+
+    let w = screen.width
+    let h = screen.height
+    let cw = (w - 40 - 6 * 6) / 7
+
+    box { from: 0, 0; size: w, h; color: #f6f4ef }
+    text "Interface size" { at: 20, 28; anchor: left center; size: 18; weight: 700; color: #23201b }
+    text "The window measures " { at: 20, 58; anchor: left center; size: 12; color: #6d675d }
+    text number(w, 0) { at: 150, 58; anchor: left center; size: 12; weight: 700; color: #23201b }
+    text "pixels across to the scene, at this size." { at: 186, 58; anchor: left center; size: 12; color: #6d675d; width: w - 206; lines: 1 }
+    repeat k in 0..7 {
+        zone box step.$k { from: 20 + k * (cw + 6), 84; size: cw, 34; corner: 8; cursor: pointer; label: pick(k, "80%", "90%", "100%", "110%", "125%", "140%", "160%") }
+        box { from: 20 + k * (cw + 6), 84; size: cw, 34; corner: 8; color: if(zoom_i == k, #23201b, mix(#e9e5dc, #d6d0c3, step.$k.hover)) }
+        text pick(k, "80%", "90%", "100%", "110%", "125%", "140%", "160%") { at: 20 + k * (cw + 6) + cw / 2, 101; anchor: center; size: 11; color: if(zoom_i == k, #f6f4ef, #23201b) }
+        on press step.$k { zoom_i = k }
+    }
+    text "Ctrl +  ·  Ctrl −  ·  Ctrl 0" { at: 20, 140; anchor: left center; size: 10; color: #8a8478 }
+    text "Small print stays sharp: every letter is laid out again at the size it is drawn, not stretched from a picture of it." { at: 20, 166; width: w - 40; size: 13; color: #23201b; line_height: 1.4 }
+    image strip = file "pieces/blob-strip.png", 40, 480
+    image strip { at: 20, max(h - 70, 200); size: 40, 40; cell: floor(time * 10), 1, 12 }
+    text "a face from a strip of twelve frames, made cell by cell" { at: 70, max(h - 50, 220); anchor: left center; size: 11; color: #6d675d; width: w - 90; lines: 1 }
+}

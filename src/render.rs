@@ -736,6 +736,9 @@ pub fn run(
     // Which windows drew something new this round: what they cover is painted again.
     // A surface presented its first frame: the input regions are given again (see `Sheet::presented`).
     let mut regions_again = false;
+    // A zoom just changed (`zoom:`): until this moment, a sheet is not painted while its letters
+    // are still being made at the new size —it keeps showing the last frame, not one without words—.
+    let mut zoom_hold: Option<Instant> = None;
     let mut nest_changed: Vec<usize> = Vec::new();
     // A desk slot that came, went or moved (`NestEvent::DeskAt`): what it covers was not drawn in the
     // round before, so the whole picture is painted again that round (a scene at rest never showed it).
@@ -1388,41 +1391,16 @@ pub fn run(
                 }
                 ToRender::SheetSize(id, new_size) => {
                     if let (Some(g), Some(l)) = (&gpu, sheets.iter_mut().find(|l| l.id == id)) {
-                        // A named surface publishes what it measures.
-                        if let Some((w, h)) = scene.surfaces.get(l.view.surface).and_then(|s| s.size_props) {
-                            for (p, v) in [(w, new_size.0), (h, new_size.1)] {
-                                props[p.0 as usize] = Animated { x: v, v: 0.0, target: v, spring: props[p.0 as usize].spring };
-                            }
-                        }
-                        if l.view.size != new_size {
-                            l.view.size = new_size;
-                            g.reconfigure(l, size);
-                            if l.view.surface == 0 && l.view.popup.is_none() {
-                                // What is painted outside the surface does not exist: if the
-                                // window grows, the frame has to grow with it. The same for a
-                                // surface that asked for the whole monitor (`size: full`) when
-                                // its monitor changes mode: it measures what the monitor does now.
-                                let is_window = scene.surface().window.is_some();
-                                if is_window || scene.surface().width == 0 {
-                                    size.0 = new_size.0;
-                                }
-                                if is_window || scene.surface().height == 0 {
-                                    size.1 = new_size.1;
-                                }
-                                let height = if is_window || scene.surface().height == 0 { new_size.1 } else { scene.surface().height as f32 };
-                                for (k, (name, _)) in scene.facts.iter().enumerate() {
-                                    match *name {
-                                        "screen.width" => facts[k] = size.0,
-                                        "screen.height" => facts[k] = height,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
+                        // As the system measures it; the scene, its zoom times smaller.
+                        l.own_size = new_size;
+                        let new_size = (new_size.0 / l.zoom, new_size.1 / l.zoom);
+                        sheet_measures(g, l, new_size, &scene, &mut props, &mut facts, &mut size);
                     }
                 }
                 ToRender::Scale(id, e) => {
                     if let (Some(g), Some(l)) = (&gpu, sheets.iter_mut().find(|l| l.id == id)) {
+                        l.own_scale = e;
+                        let e = e * l.zoom;
                         if (l.scale - e).abs() > 0.001 {
                             println!("render · surface {id}: scale {} → {e}", l.scale);
                             l.scale = e;
@@ -1643,12 +1621,14 @@ pub fn run(
                 ToRender::Pointer(None) if !drops.is_empty() => pointer_later = true,
                 // On a surface its margins carry: where it is on it, and how far the surface has gone.
                 ToRender::PointerOn(p, by) => {
+                    let p = unzoomed(&sheets, p);
                     pointer = Some(p);
                     real_pointer = Some(p);
                     carried = by;
                     last_activity = crate::clock::now();
                 }
                 ToRender::Pointer(p) => {
+                    let p = p.map(|p| unzoomed(&sheets, p));
                     pointer = p;
                     real_pointer = p;
                     if p.is_some() {
@@ -2698,6 +2678,38 @@ pub fn run(
         // What the terminals say (their titles, folders, whether they live), to the scene.
         if crate::terminal::with(|r| !r.sessions.is_empty()) {
             crate::terminal::report(&scene, &mut facts, &mut texts, &to_logic, &mut term_hands);
+        }
+        // `surface { zoom: … }`: each sheet at the zoom its surface asks for now. It paints that
+        // much finer and the scene measures it that much smaller, so it lays out again, here,
+        // before this round's rules and drawing; its letters are made again at the new size
+        // (the atlas follows the finest sheet), and until they are, it shows what it showed.
+        if let Some(g) = &gpu {
+            let c = Ctx { props: &props, facts: &facts, seen: None };
+            let zooms: Vec<f32> = sheets.iter().map(|l| zoom_of(scene.surfaces.get(l.view.surface), c)).collect();
+            let mut changed = false;
+            for (l, z) in sheets.iter_mut().zip(zooms) {
+                if l.view.popup.is_some() || (z - l.zoom).abs() < 1e-4 {
+                    continue;
+                }
+                l.zoom = z;
+                l.scale = l.own_scale * z;
+                let logical = (l.own_size.0 / z, l.own_size.1 / z);
+                sheet_measures(g, l, logical, &scene, &mut props, &mut facts, &mut size);
+                g.reconfigure(l, size);
+                // Its window never smaller than its `min_size:` in the scene's pixels.
+                if let Some(min) = scene.surfaces.get(l.view.surface).and_then(|s| s.min_size) {
+                    l.set_min_size(((min.0 as f32 * z).round() as u32, (min.1 as f32 * z).round() as u32));
+                }
+                // Its regions, again, in the system's measure.
+                l.input_region = vec![[-1, -1, -1, -1]];
+                l.blur_rects.clear();
+                changed = true;
+                println!("render · surface {}: zoom {z} · {:.0}×{:.0} · scale {}", l.id, logical.0, logical.1, l.scale);
+            }
+            if changed {
+                regions_again = true;
+                zoom_hold = Some(crate::clock::now() + Duration::from_millis(250));
+            }
         }
         // ── 2. advance time ─────────────────────────────────────
         // Reduced motion from this frame on, if it was just asked for: every
@@ -4791,8 +4803,11 @@ pub fn run(
         let blocked = logic_blocked.load(Ordering::Relaxed);
         let c = Ctx { props: &props, facts: &facts, seen: None };
         // Text and images are painted at the scale of the finest sheet; the
-        // others see them reduced, which shows much less than enlarged.
-        let finest = sheets.iter().map(|l| l.scale).fold(1.0f32, f32::max);
+        // others see them reduced, which shows much less than enlarged. Below 1 too
+        // (a window zoomed out, `zoom: 0.9`): made at 1 and shrunk, a letter's thin
+        // stems fell between the screen's pixels and the firmed-up edges let them go
+        // (the «I» of «Italiano» came and went with where the word was).
+        let finest = sheets.iter().map(|l| l.scale).reduce(f32::max).unwrap_or(1.0).max(0.25);
         if atlas_stale || (finest - letters.scale()).abs() > 0.001 {
             letters.set_sheets(&scene.images, &crate::text::sheet_images(&scene));
             letters.reset_boxed(finest, &scene.images, &scene.fonts, &crate::text::boxed_images(&scene));
@@ -5060,9 +5075,10 @@ pub fn run(
             let ime = editing.as_ref().and_then(|e| {
                 let f = draw.fields.iter().find(|f| f.text == e.field && !f.passive)?;
                 let c = f.caret?;
-                let origin = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).find(|b| c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]).map_or((0.0, 0.0), |b| (b[0], b[1]));
+                let (origin, z) = sheets.iter().filter(|s| s.open).map(|s| (s.view.bounds(), s.zoom)).find(|(b, _)| c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3]).map_or(((0.0, 0.0), 1.0), |(b, z)| ((b[0], b[1]), z));
+                // In the system's measure: with a zoom, that many times further and bigger.
                 Some(crate::platform::ImeField {
-                    caret: [(c[0] - origin.0).round() as i32, (c[1] - origin.1).round() as i32, c[2].round().max(1.0) as i32, c[3].round().max(1.0) as i32],
+                    caret: [((c[0] - origin.0) * z).round() as i32, ((c[1] - origin.1) * z).round() as i32, (c[2] * z).round().max(1.0) as i32, (c[3] * z).round().max(1.0) as i32],
                     around: (!f.secret).then(|| (texts[e.field].clone(), e.cursor.min(texts[e.field].len()), e.anchor.min(texts[e.field].len()))),
                     secret: f.secret,
                 })
@@ -5953,6 +5969,9 @@ pub fn run(
         // The refresh of the one that sets the pace: another surface only waits
         // for its last frame to be shown when its monitor is slower than that.
         let lead_mhz = lead_pace_mhz(sheets.iter().map(|l| (l.drives_pace, l.pace_mhz())));
+        if zoom_hold.is_some_and(|t| crate::clock::now() >= t || !letters.awaited()) {
+            zoom_hold = None;
+        }
         for l in &mut sheets {
             // Closed, it is painted once, empty, and that is it: that, yes, always, whether something changes or not.
             if !l.open && std::mem::replace(&mut l.cleared, true) {
@@ -5965,6 +5984,12 @@ pub fn run(
             if !l.open && !l.blur_rects.is_empty() {
                 l.update_blur_region(&[]);
                 l.blur_rects.clear();
+            }
+            // A zoom that has just changed: what was shown stays until its letters are made.
+            if let Some(t) = zoom_hold.filter(|_| l.open) {
+                appointments.push(t);
+                l.painted = None;
+                continue;
             }
             // What it shows is already up to date: nothing of what has changed falls on its piece of the plane.
             let where_ = (l.view.bounds(), l.scale);
@@ -6894,6 +6919,73 @@ impl OwnScreens {
                 facts[fh] = v;
             }
         }
+    }
+}
+
+/// A sheet measures `new_size` in the scene's logical pixels now (the system stretched it, or its
+/// zoom changed): its canvas follows, a named surface publishes it (`name.width`), and the scene's
+/// own surface tells `screen.width` and `screen.height`.
+fn sheet_measures(g: &Gpu, l: &mut Sheet, new_size: (f32, f32), scene: &Scene, props: &mut [Animated], facts: &mut [f32], size: &mut (f32, f32)) {
+    // A named surface publishes what it measures.
+    if let Some((w, h)) = scene.surfaces.get(l.view.surface).and_then(|s| s.size_props) {
+        for (p, v) in [(w, new_size.0), (h, new_size.1)] {
+            props[p.0 as usize] = Animated { x: v, v: 0.0, target: v, spring: props[p.0 as usize].spring };
+        }
+    }
+    if l.view.size != new_size {
+        l.view.size = new_size;
+        g.reconfigure(l, *size);
+        if l.view.surface == 0 && l.view.popup.is_none() {
+            // What is painted outside the surface does not exist: if the
+            // window grows, the frame has to grow with it. The same for a
+            // surface that asked for the whole monitor (`size: full`) when
+            // its monitor changes mode: it measures what the monitor does now.
+            let is_window = scene.surface().window.is_some();
+            if is_window || scene.surface().width == 0 {
+                size.0 = new_size.0;
+            }
+            if is_window || scene.surface().height == 0 {
+                size.1 = new_size.1;
+            }
+            let height = if is_window || scene.surface().height == 0 { new_size.1 } else { scene.surface().height as f32 };
+            for (k, (name, _)) in scene.facts.iter().enumerate() {
+                match *name {
+                    "screen.width" => facts[k] = size.0,
+                    "screen.height" => facts[k] = height,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The zoom a surface asks for now (`zoom:`): 1 without one, and never past ¼ or 4.
+fn zoom_of(s: Option<&Surface>, c: Ctx) -> f32 {
+    let z = s.and_then(|s| s.zoom.as_ref()).map_or(1.0, |e| e.eval(c));
+    if z.is_finite() && z > 0.0 { z.clamp(0.25, 4.0) } else { 1.0 }
+}
+
+/// A point the system said, on the plane as it measures it, on the scene's plane: on a zoomed
+/// sheet (`zoom:`) its distance from the sheet's corner is that many times smaller. One outside
+/// every sheet (a drag that left the window) goes by the only one there is.
+fn unzoomed(sheets: &[Sheet], p: (f32, f32)) -> (f32, f32) {
+    if sheets.iter().all(|l| (l.zoom - 1.0).abs() < 1e-4) {
+        return p;
+    }
+    let views: Vec<((f32, f32), (f32, f32), f32)> = sheets.iter().filter(|l| l.view.popup.is_none()).map(|l| (l.view.origin, l.view.size, l.zoom)).collect();
+    unzoomed_on(&views, p)
+}
+
+/// `unzoomed` over each sheet's corner, size (the scene's) and zoom.
+fn unzoomed_on(views: &[((f32, f32), (f32, f32), f32)], p: (f32, f32)) -> (f32, f32) {
+    let inside = |v: &&((f32, f32), (f32, f32), f32)| {
+        let ((ox, oy), (w, h), z) = **v;
+        p.0 >= ox && p.1 >= oy && p.0 < ox + w * z && p.1 < oy + h * z
+    };
+    let v = views.iter().find(inside).or_else(|| if views.len() == 1 { views.first() } else { None });
+    match v {
+        Some(&((ox, oy), _, z)) if (z - 1.0).abs() > 1e-4 => (ox + (p.0 - ox) / z, oy + (p.1 - oy) / z),
+        _ => p,
     }
 }
 
@@ -8278,6 +8370,45 @@ mod ripple_tests {
         scene.zones[target.0 as usize].within = None;
         scene.zones[target.0 as usize].active = Expr::K(0.0);
         assert_eq!(ripple_origin(&scene, target, c, &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    /// The pointer on a zoomed sheet reaches the scene that many times nearer its corner: what
+    /// is under the system's pixel is what the scene drew there.
+    #[test]
+    fn the_pointer_on_a_zoomed_sheet_is_where_the_scene_drew() {
+        // A window 1000 × 600 on the screen, at 125 %: the scene measures it 800 × 480.
+        let window = [((0.0, 0.0), (800.0, 480.0), 1.25)];
+        assert_eq!(unzoomed_on(&window, (500.0, 300.0)), (400.0, 240.0));
+        assert_eq!(unzoomed_on(&window, (999.0, 0.0)), (799.2, 0.0));
+        // Dragged out of it, still the window's.
+        assert_eq!(unzoomed_on(&window, (1100.0, -20.0)), (880.0, -16.0));
+        // Not zoomed: as it was.
+        assert_eq!(unzoomed_on(&[((0.0, 0.0), (800.0, 480.0), 1.0)], (500.0, 300.0)), (500.0, 300.0));
+        // Two surfaces on the plane (the second one's corner at 0, 1000): each by its own.
+        let two = [((0.0, 0.0), (400.0, 100.0), 1.0), ((0.0, 1000.0), (200.0, 100.0), 2.0)];
+        assert_eq!(unzoomed_on(&two, (100.0, 50.0)), (100.0, 50.0));
+        assert_eq!(unzoomed_on(&two, (300.0, 1100.0)), (150.0, 1050.0));
+    }
+
+    /// The zoom a surface asks for, kept to what can be painted.
+    #[test]
+    fn a_zoom_is_kept_between_a_quarter_and_four() {
+        let props: Vec<Animated> = Vec::new();
+        let facts: Vec<f32> = Vec::new();
+        let c = Ctx { props: &props, facts: &facts, seen: None };
+        let with = |z: f32| Surface { zoom: Some(Expr::K(z)), ..Default::default() };
+        assert_eq!(zoom_of(None, c), 1.0);
+        assert_eq!(zoom_of(Some(&Surface::default()), c), 1.0);
+        assert_eq!(zoom_of(Some(&with(1.25)), c), 1.25);
+        assert_eq!(zoom_of(Some(&with(9.0)), c), 4.0);
+        assert_eq!(zoom_of(Some(&with(0.1)), c), 0.25);
+        assert_eq!(zoom_of(Some(&with(-1.0)), c), 1.0);
+        assert_eq!(zoom_of(Some(&with(f32::NAN)), c), 1.0);
     }
 }
 

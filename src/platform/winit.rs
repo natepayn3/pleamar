@@ -421,6 +421,11 @@ impl PlatformWindow for WinitWindow {
     /// A normal window takes the mouse all over: there is nothing to let through.
     fn update_input_region(&self, _: &[[i32; 4]]) {}
 
+    /// Never smaller than that, from now on (`min_size:` under a `zoom:`); one smaller is made that big.
+    fn set_min_size(&self, size: (u32, u32)) {
+        self.window.set_min_inner_size(Some(LogicalSize::new(size.0, size.1)));
+    }
+
     fn cursor(&self, c: Cursor) {
         self.window.set_cursor(c.name().parse::<CursorIcon>().unwrap_or_default());
     }
