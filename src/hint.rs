@@ -81,7 +81,11 @@ impl Walking {
     /// gets, so a hint is never offered over something a hand could not press.
     /// It answers how many zones it found; with none it does not start.
     pub fn start(&mut self, scene: &Scene, h: usize, live: &[bool], bounds: &[Option<[f32; 4]>], cut: &[Option<[f32; 4]>], shown: &[[f32; 4]], limit: usize) -> usize {
-        let hint = &scene.hints[h];
+        //  An element the scene does not have (it was read again, and has fewer): nothing to walk.
+        let Some(hint) = scene.hints.get(h) else {
+            self.forget();
+            return 0;
+        };
         let mut zones: Vec<usize> = (0..scene.zones.len())
             .filter(|k| hint.instrs.contains(&scene.zones[*k].at))
             .filter(|k| live.get(*k).copied().unwrap_or(false))
@@ -231,6 +235,14 @@ impl Walking {
         self.boxes.clear();
         self.ids.clear();
         self.until = None;
+    }
+
+    /// Ends the walking with nothing left to take down: the scene it walked is gone (read
+    /// again), and its rows went with it. Unlike `stop`, it leaves no element for the render
+    /// to unpublish —that number would be the new scene's, another element or none—.
+    pub fn forget(&mut self) {
+        self.stop();
+        self.stopped = None;
     }
 
     fn touch(&mut self) {
@@ -553,6 +565,20 @@ mod tests {
         assert!(!in_sight(&cut, 1, [10.0, 20.0, 90.0, 80.0]), "above it: out of sight");
         assert!(!in_sight(&cut, 1, [10.0, 600.0, 90.0, 660.0]), "below it: out of sight");
         assert!(in_sight(&cut, 7, [10.0, 20.0, 90.0, 80.0]), "no instruction, nothing clips");
+    }
+
+    #[test]
+    fn a_scene_read_again_with_fewer_hints_is_not_walked_and_leaves_nothing_to_unpublish() {
+        // The walking was on element 1 of a scene with two; the scene read again has none.
+        let mut w = Walking { hint: Some(1), zones: vec![3], chords: vec!["a".into()], ..Walking::default() };
+        let fresh = Scene::default();
+        assert_eq!(w.start(&fresh, 1, &[], &[], &[], &[], 8), 0, "no element 1 to walk: no panic, nothing");
+        assert!(!w.on());
+        assert_eq!(w.take_stopped(), None, "nothing of the new scene is taken down by that number");
+        // And `forget`, which the render calls on every scene it receives, ends it the same way.
+        let mut w = Walking { hint: Some(0), ..Walking::default() };
+        w.forget();
+        assert!(!w.on() && w.take_stopped().is_none());
     }
 
     #[test]

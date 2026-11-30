@@ -1176,6 +1176,17 @@ pub fn run(
                     draw.hidden.clear();
                     draw.new_scene();
                     zone_memo = ZoneMemo::default();
+                    // A walking of the scene that was is over: its zones and its element are
+                    // numbers of that scene. Its rows, which a fact carries over by its name, go
+                    // down with it, and no pick of it is pressed in this one.
+                    walking.forget();
+                    hint_seen.clear();
+                    hint_moved = false;
+                    hint_pick = None;
+                    hint_wanted = None;
+                    for h in 0..scene.hints.len() {
+                        crate::hint::unpublish(&scene, h, &mut facts);
+                    }
                     agent_index = None;
                     keeps = scene.behaviors.iter().enumerate().filter(|(_, b)| matches!(b, Behavior::Keep { .. })).map(|(k, _)| k).collect();
                     kept.clear();

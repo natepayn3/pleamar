@@ -79,3 +79,40 @@ fn a_zone_the_clip_hides_is_neither_offered_nor_pressed() {
     assert!(counts.contains(&3.0), "three offered: {counts:?}");
     assert_eq!(frames.last().unwrap()[1], 3.0, "`d` pressed the third, and `g` nothing");
 }
+
+#[test]
+#[ignore = "films with a graphics card (a minute in debug on a software one); run with --ignored"]
+fn a_scene_read_again_while_walking_goes_on_without_it() {
+    if !has_card() {
+        eprintln!("no graphics card: not filmed");
+        return;
+    }
+    // The scene is a copy the test can write over: once the walking is on, it is written again
+    // with no `hints` and its zones moved, and the render reads it again under the walking (the
+    // element it walked is no longer there: it panicked at `hint.rs`, `&scene.hints[h]`).
+    let d = dir("reload");
+    std::fs::create_dir_all(&d).unwrap();
+    let scene = d.join("reload.plm");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hints-reload.plm"), &scene).unwrap();
+    let mut child = pleamar(&d, &scene, "1500", "2", "got", "emit:walk@600").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("pleamar runs");
+    // What it prints (`reload · …`) is read beside, or a full pipe would stop it.
+    let out = child.stdout.take().unwrap();
+    let printed = std::thread::spawn(move || std::io::read_to_string(out).unwrap_or_default());
+    let mut said = String::new();
+    let mut written = false;
+    for line in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
+        if !written && line.contains("hints · 2 zones") {
+            std::fs::write(&scene, "scene Reload {\n    surface { size: 420, 200 }\n    fact got = 0\n    zone box ok { from: 40, 40; size: 160, 36 }\n    zone box no { from: 40, 100; size: 160, 36 }\n    on press ok { got = 1 }\n}\n").unwrap();
+            written = true;
+        }
+        said.push_str(&line);
+        said.push('\n');
+    }
+    let done = child.wait().unwrap();
+    said.push_str(&printed.join().unwrap());
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(written, "the walking never started: {said}");
+    assert!(said.contains("reload ·"), "the scene was not read again before the film ended: {said}");
+    assert!(!said.contains("panicked"), "{said}");
+    assert!(done.success(), "{said}");
+}
