@@ -408,7 +408,7 @@ service tray { list: icons }
 | `workspaces` | `list`: `{ id, name, windows, monitor, active }` |
 | `apps` | `list`: `{ name, exec, icon, id, wmclass, local_name, categories, generic_name, comment, keywords, terminal, actions }`; `actions`: `{ id, name, local_name, exec, icon }` |
 | `tray` | `list`: `{ key, id, title, status, icon, menu, tooltip, tooltip_body }` |
-| `notifications` | `list`: `{ id, app, title, body, icon, image, urgency, time, actions }` |
+| `notifications` | `list`: `{ id, app, title, body, icon, image, urgency, time, desktop, actions }` |
 | `notification_history` | `list`: the same records, the ones that expired unseen, newest first, the last 50 |
 
 The model only gets the fields it declares; the rest of each record is left
