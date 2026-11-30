@@ -394,7 +394,23 @@ pub(crate) struct Typesetter {
     frames: HashMap<LiveKey, (u64, AtlasSlot)>,
     /// The scenes' own fonts already read.
     fonts_read: HashSet<std::path::PathBuf>,
+    /// How many real pixels the live images that are seen now take, as the render counts them
+    /// with each one it asks for (`Job::Live`): whether a full atlas has to grow for them, or
+    /// what fills it is gone and a rebuild packs what is left (`reserve_live`).
+    live_seen_px: u64,
+    /// The live pictures read from a file, as they went into the atlas: a rebuild puts them back
+    /// without reading and decoding the file again. By the file, its size in the atlas, and its
+    /// date and length on disk (a file written again is read again). At most `LIVE_KEPT` bytes,
+    /// and only what was seen in the last rebuild is kept past it.
+    live_kept: HashMap<(std::path::PathBuf, (u32, u32)), (Option<std::time::SystemTime>, u64, Arc<Vec<u8>>)>,
+    live_kept_bytes: usize,
+    /// How many live pictures have been decoded (read from a file or from memory and made the
+    /// size they are drawn at): each one is tens of milliseconds for a photo.
+    decoded: u64,
 }
+
+/// The most bytes of decoded live pictures the workshop keeps for a rebuild: 128 of 256 px.
+const LIVE_KEPT: usize = 32 << 20;
 
 impl Typesetter {
     pub(crate) fn new() -> Self {
@@ -403,7 +419,7 @@ impl Typesetter {
         fonts.db_mut().load_font_data(PICTURE_FONT.to_vec());
         let (_, parsed, cached) = crate::fonts::last_read();
         println!("text   · {} system fonts in {} ms ({parsed} files read, {cached} from the cache)", fonts.db().len() - 1, t0.elapsed().as_millis());
-        Typesetter { fonts, swash: SwashCache::new(), scale_context: swash::scale::ScaleContext::new(), shelves: Shelves::new(), masks: Shelves::new(), glyphs: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), pending_fit: Vec::new(), pending_pictures: Vec::new(), last_picture: 0, scale: 1.0, exhausted: false, frames: HashMap::new(), fonts_read: HashSet::new() }
+        Typesetter { fonts, swash: SwashCache::new(), scale_context: swash::scale::ScaleContext::new(), shelves: Shelves::new(), masks: Shelves::new(), glyphs: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), pending_fit: Vec::new(), pending_pictures: Vec::new(), last_picture: 0, scale: 1.0, exhausted: false, frames: HashMap::new(), fonts_read: HashSet::new(), live_seen_px: 0, live_kept: HashMap::new(), live_kept_bytes: 0, decoded: 0 }
     }
 
     /// When the scale changes, everything painted stops being valid.
@@ -960,6 +976,51 @@ impl Typesetter {
         slot
     }
 
+    /// Room for a live picture. With no room left, the atlas grows where it is —the card copies
+    /// what it had, and every piece keeps its place— if what is seen needs it: the live pictures
+    /// on show take most of what it holds. A hundred photos of a list did not fit in 2048 and the
+    /// atlas was rebuilt, every one of them decoded again, twice (the first time at the height
+    /// that had just fallen short). If what fills it is mostly gone from sight, it does not grow:
+    /// the rebuild packs what is left, as before, and the atlas does not keep what nobody sees.
+    fn reserve_live(&mut self, width: u32, height: u32) -> Option<AtlasSlot> {
+        loop {
+            if let Some(slot) = self.shelves.request(width, height) {
+                return Some(slot);
+            }
+            let holds = ATLAS_SIZE as u64 * self.shelves.height as u64;
+            if self.shelves.height >= self.shelves.most || self.live_seen_px * 10 < holds * 7 {
+                self.exhausted = true;
+                return None;
+            }
+            self.shelves.height = (self.shelves.height * 2).min(self.shelves.most);
+            self.shelves.short = false;
+        }
+    }
+
+    /// A live picture from a file, `px` big: the one kept from before if the file is the same,
+    /// or read and decoded now (and kept, while there is room for it).
+    fn live_pixels(&mut self, path: &std::path::Path, px: (u32, u32), fresh: bool) -> Option<Arc<Vec<u8>>> {
+        let meta = std::fs::metadata(path).ok();
+        let stamp = (meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map_or(0, |m| m.len()));
+        let key = (path.to_owned(), px);
+        if !fresh
+            && let Some((date, len, rgba)) = self.live_kept.get(&key)
+            && (*date, *len) == stamp
+        {
+            return Some(rgba.clone());
+        }
+        let rgba = Arc::new(rasterize_image(path, px, false)?);
+        self.decoded += 1;
+        if let Some((_, _, old)) = self.live_kept.remove(&key) {
+            self.live_kept_bytes -= old.len();
+        }
+        if self.live_kept_bytes + rgba.len() <= LIVE_KEPT {
+            self.live_kept_bytes += rgba.len();
+            self.live_kept.insert(key, (stamp.0, stamp.1, rgba.clone()));
+        }
+        Some(rgba)
+    }
+
     fn upload(&mut self, slot: AtlasSlot, rgba: Vec<u8>) {
         // Reused atlas pixels need fresh transparent gutters too; otherwise
         // linear filtering picks up ink from the previous generation.
@@ -1125,29 +1186,35 @@ impl Typesetter {
             return self.load_frame(name, size, self.live_px(size), into);
         }
         // `image me = data "me"`: the bytes the logic handed over, from memory.
+        // Room first, then the decoding: with no room the picture is not drawn yet (a rebuild
+        // will), and decoding it then was tens of milliseconds for nothing.
         if let Some(key) = name.strip_prefix("data:") {
             let data = data_image(key)?;
             let (px, _) = self.image_px(None, size, LIVE_BUDGET);
-            let rgba = rasterize_bytes(&data, looks_like_svg(&data), px, false)?;
             let slot = match into {
                 Some(s) if s.page == 0 && (s.width, s.height) == px => s,
-                _ => self.reserve(px.0, px.1)?,
+                _ => self.reserve_live(px.0, px.1)?,
             };
+            let rgba = rasterize_bytes(&data, looks_like_svg(&data), px, false)?;
+            self.decoded += 1;
             self.upload(slot, rgba);
             return Some(slot);
         }
         let path = if std::path::Path::new(name).is_absolute() { Some(std::path::PathBuf::from(name)) } else { scene_picture(name).or_else(|| crate::platform::icon(name)) }?;
         let (px, big) = self.image_px(Some(&path), size, LIVE_BUDGET);
-        let px = if big { self.picture_px(&path, px) } else { px };
-        let rgba = rasterize_image(&path, px, false)?;
         if big {
+            let px = self.picture_px(&path, px);
+            let rgba = rasterize_image(&path, px, false)?;
+            self.decoded += 1;
             return Some(self.picture(px, rgba, into));
         }
         let slot = match into {
             Some(s) if s.page == 0 && (s.width, s.height) == px => s,
-            _ => self.reserve(px.0, px.1)?,
+            _ => self.reserve_live(px.0, px.1)?,
         };
-        self.upload(slot, rgba);
+        // A new version (`into`) is read again whatever is kept.
+        let rgba = self.live_pixels(&path, px, into.is_some())?;
+        self.upload(slot, rgba.as_ref().clone());
         Some(slot)
     }
 
@@ -1227,6 +1294,8 @@ impl Typesetter {
 
     fn rebuild_once(&mut self, working: &WorkingSet, images: &[(ImageSource, (u32, u32))]) -> Snapshot {
         self.clear(self.scale);
+        // All of it is seen: the atlas grows for it as it is packed, in this same pass.
+        self.live_seen_px = working.live.iter().map(|(_, size)| self.live_area(*size)).sum();
         // Text gets space before pictures. Old covers, search results and
         // animated font sizes are not part of the new generation.
         let layouts = working.layouts.iter().map(|key| (key.clone(), Arc::new(self.lay_out(key)))).collect();
@@ -1236,7 +1305,25 @@ impl Typesetter {
             let slot = self.load_live(base, *size, None);
             ((base.to_owned(), *size), (slot, version.to_owned()))
         }).collect();
+        // What is kept for the next rebuild: what this one put in, that is, what is seen.
+        let seen: HashSet<(std::path::PathBuf, (u32, u32))> = working
+            .live
+            .iter()
+            .filter_map(|(name, size)| {
+                let base = live_name(name).0;
+                let path = if std::path::Path::new(base).is_absolute() { Some(std::path::PathBuf::from(base)) } else { scene_picture(base) }?;
+                Some((path, self.image_px(None, *size, u64::MAX).0))
+            })
+            .collect();
+        self.live_kept.retain(|k, _| seen.contains(k));
+        self.live_kept_bytes = self.live_kept.values().map(|(_, _, p)| p.len()).sum();
         Snapshot { layouts, images, animations, live }
+    }
+
+    /// The real pixels a live picture of that logical size takes in the atlas, with its air.
+    fn live_area(&self, (w, h): (u32, u32)) -> u64 {
+        let side = |v: u32| ((v as f32 * self.scale).round().max(1.0) as u64 + 1).min(ATLAS_SIZE as u64);
+        side(w) * side(h)
     }
 
     fn work(&mut self, job: Job) -> Option<Parcel> {
@@ -1272,7 +1359,8 @@ impl Typesetter {
                 let (slots, animations) = self.load_images(&list);
                 Delivery::Images { slots, animations, generation }
             }
-            Job::Live(name, size, generation) => {
+            Job::Live(name, size, generation, seen) => {
+                self.live_seen_px = seen;
                 let slot = self.load_live(&name, size, None);
                 Delivery::Live { name, size, slot, generation }
             }
@@ -1345,7 +1433,9 @@ fn sheet_of(name: &str) -> Option<(u32, u32, bool, &str)> {
 enum Job {
     Layout(LayoutKey, u32),
     Images(Vec<(ImageSource, (u32, u32))>, u32),
-    Live(String, (u32, u32), u32),
+    /// A live picture, and how many real pixels the live pictures seen now take with it: whether
+    /// a full atlas grows for them (`Typesetter::reserve_live`).
+    Live(String, (u32, u32), u32, u64),
     /// A new version of a live image, over the place the old one had.
     Reload(String, (u32, u32), AtlasSlot, u32),
     /// New atlas, at this scale. Everything from previous generations is thrown away.
@@ -1950,6 +2040,13 @@ impl Texts {
         self.live_image(k, name, size)
     }
 
+    /// How many real pixels (with their air) the live pictures take that are shown or on their
+    /// way: what the atlas has to hold for them. The size of each is as it is asked for.
+    fn live_seen_px(&self) -> u64 {
+        let side = |v: u32| ((v as f32 * self.scale).round().max(1.0) as u64 + 1).min(ATLAS_SIZE as u64);
+        self.live.keys().chain(self.live_requested.iter()).map(|(_, (w, h))| side(*w) * side(*h)).sum()
+    }
+
     fn live_image(&mut self, k: usize, name: &str, size: (u32, u32)) -> Option<AtlasSlot> {
         let name = &name.to_owned();
         let size = &size;
@@ -1964,7 +2061,7 @@ impl Texts {
             self.live_version.insert(key.clone(), version.to_string());
             let _ = self.to_workshop_send(match known {
                 Some(Some(slot)) => Job::Reload(key.0.clone(), key.1, slot, self.generation),
-                _ => Job::Live(key.0.clone(), key.1, self.generation),
+                _ => Job::Live(key.0.clone(), key.1, self.generation, self.live_seen_px()),
             });
         }
         match known {
@@ -1979,7 +2076,8 @@ impl Texts {
                 }
                 self.live_version.insert(key.clone(), version.to_string());
                 if self.live_requested.insert(key.clone()) {
-                    let _ = self.to_workshop_send(Job::Live(key.0, key.1, self.generation));
+                    let seen = self.live_seen_px();
+                    let _ = self.to_workshop_send(Job::Live(key.0, key.1, self.generation, seen));
                 }
                 self.last_live.get(&k).copied()
             }
@@ -2503,6 +2601,75 @@ mod tests {
         // A long one breaks its lines at its width, and takes no more than it.
         let long = t.lay_out(&LayoutKey::new(&"palabra ".repeat(80), &style, Some(200.0)));
         assert!(long.size.0 <= 200.0 && long.size.0 > 150.0 && long.size.1 > 40.0, "{:?}", long.size);
+    }
+
+    /// A hundred different pictures in a folder of the test's own, each a few pixels, distinct.
+    fn hundred_pictures(name: &str) -> (std::path::PathBuf, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("pleamar-live-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = (0..100u32)
+            .map(|i| {
+                let p = dir.join(format!("p{i:03}.png"));
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([i as u8, 255 - i as u8, 40, 255])).save(&p).unwrap();
+                p.to_string_lossy().into_owned()
+            })
+            .collect();
+        (dir, files)
+    }
+
+    /// pleamar#… (disr6pt, Discord): a model with a hundred photos drawn at 256 px. They do not
+    /// fit in 2048×2048 (7 a row, 49 in all): the 51 after were decoded only to find no room,
+    /// then the atlas was rebuilt and every one decoded again, twice. Now it grows where it is,
+    /// and each one is decoded once.
+    #[test]
+    fn a_hundred_live_pictures_that_do_not_fit_grow_the_atlas_and_are_read_once() {
+        let mut t = Typesetter::new();
+        let (dir, files) = hundred_pictures("grow");
+        let _ = t.work(Job::Limit(8192));
+        let area = t.live_area((256, 256));
+        for (i, f) in files.iter().enumerate() {
+            // As the render asks: with what is seen so far, this one included.
+            let parcel = t.work(Job::Live(f.clone(), (256, 256), 0, area * (i as u64 + 1))).expect("a parcel");
+            assert!(!parcel.exhausted, "picture {i}: no rebuild is asked for");
+            assert!(matches!(parcel.delivery, Delivery::Live { slot: Some(_), .. }), "picture {i} has its place");
+        }
+        assert_eq!(t.decoded, 100, "each one decoded once");
+        assert!(t.shelves.height >= 4096, "the atlas grew where it was: {}", t.shelves.height);
+        // A rebuild of the same (a new scale's, a scene read again's) reads none of them again.
+        let working = WorkingSet { layouts: HashSet::new(), live: files.iter().map(|f| (f.clone(), (256, 256))).collect() };
+        let parcel = t.work(Job::Rebuild(working, Vec::new(), 1)).expect("a parcel");
+        assert!(!parcel.exhausted);
+        let Delivery::Rebuilt { snapshot, .. } = parcel.delivery else { panic!("a rebuild") };
+        assert!(snapshot.live.values().all(|(slot, _)| slot.is_some()), "all of them in the rebuilt atlas");
+        assert_eq!(t.decoded, 100, "the rebuild put back what was decoded");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What fills the atlas is gone from sight (the render says so: what is seen is small): it
+    /// does not grow for it. The picture waits for the rebuild, which packs what is left, and it
+    /// is not decoded in vain before that.
+    #[test]
+    fn a_full_atlas_of_what_is_no_longer_seen_is_packed_not_grown() {
+        let mut t = Typesetter::new();
+        let (dir, files) = hundred_pictures("packed");
+        let _ = t.work(Job::Limit(8192));
+        let area = t.live_area((256, 256));
+        for f in &files[..49] {
+            let parcel = t.work(Job::Live(f.clone(), (256, 256), 0, area * 49)).expect("a parcel");
+            assert!(matches!(parcel.delivery, Delivery::Live { slot: Some(_), .. }));
+        }
+        // Those 49 scrolled away; one new one is seen.
+        let parcel = t.work(Job::Live(files[60].clone(), (256, 256), 0, area)).expect("a parcel");
+        assert!(parcel.exhausted, "a rebuild is asked for");
+        assert!(matches!(parcel.delivery, Delivery::Live { slot: None, .. }));
+        assert_eq!(t.shelves.height, ATLAS_SIZE, "the atlas did not grow for what nobody sees");
+        assert_eq!(t.decoded, 49, "the one with no room was not decoded");
+        let working = WorkingSet { layouts: HashSet::new(), live: [(files[60].clone(), (256, 256))].into_iter().collect() };
+        let Delivery::Rebuilt { snapshot, .. } = t.work(Job::Rebuild(working, Vec::new(), 1)).expect("a parcel").delivery else { panic!("a rebuild") };
+        assert!(snapshot.live.values().all(|(slot, _)| slot.is_some()));
+        assert_eq!(t.shelves.height, ATLAS_SIZE);
+        assert!(t.live_kept.len() == 1, "only what is seen is kept: {}", t.live_kept.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
