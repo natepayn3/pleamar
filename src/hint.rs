@@ -58,6 +58,9 @@ pub struct Walking {
     spots: Vec<[f32; 2]>,
     /// The element that has just stopped, so the render can take its rows down.
     stopped: Option<usize>,
+    /// Whether the keyboard the render holds exclusively was borrowed for this walking, to be
+    /// given back when it ends (`give_back`).
+    lent: bool,
 }
 
 impl Walking {
@@ -243,6 +246,21 @@ impl Walking {
     pub fn forget(&mut self) {
         self.stop();
         self.stopped = None;
+    }
+
+    /// The keyboard was borrowed for this walking: it is given back when the walking ends.
+    pub fn lend(&mut self) {
+        self.lent = true;
+    }
+
+    /// Whether a keyboard borrowed for the walking is to be given back now: once, as soon as
+    /// the walking is over, however it ended.
+    pub fn give_back(&mut self) -> bool {
+        if self.lent && self.hint.is_none() {
+            self.lent = false;
+            return true;
+        }
+        false
     }
 
     fn touch(&mut self) {
@@ -579,6 +597,37 @@ mod tests {
         let mut w = Walking { hint: Some(0), ..Walking::default() };
         w.forget();
         assert!(!w.on() && w.take_stopped().is_none());
+    }
+
+    #[test]
+    fn the_keyboard_borrowed_is_given_back_once_however_the_walking_ends() {
+        let scene = Scene::default();
+        let none = crate::scene::Mods::default();
+        let on = || Walking { hint: Some(0), zones: vec![0], chords: vec!["a".into(), "s".into()], ids: vec!["x"], ..Walking::default() };
+        // Escape.
+        let mut w = on();
+        w.lend();
+        assert!(!w.give_back(), "not while it is on");
+        assert!(matches!(w.answer(&scene, "Escape", None, none), Answer::Cancel));
+        assert!(w.give_back(), "Escape gives it back");
+        assert!(!w.give_back(), "and only once");
+        // Backspace with nothing typed, a stop (emitted again, its zones gone), a scene read again.
+        let mut w = on();
+        w.lend();
+        assert!(matches!(w.answer(&scene, "BackSpace", None, none), Answer::Cancel));
+        assert!(w.give_back());
+        let mut w = on();
+        w.lend();
+        w.stop();
+        assert!(w.give_back());
+        let mut w = on();
+        w.lend();
+        w.forget();
+        assert!(w.give_back());
+        // A walking that borrowed nothing gives nothing back (a field's loan is not its own).
+        let mut w = on();
+        w.stop();
+        assert!(!w.give_back());
     }
 
     #[test]

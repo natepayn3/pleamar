@@ -557,6 +557,10 @@ pub fn run(
     let mut hint_moved = false;
     let mut hint_pick: Option<usize> = None;
     let mut hint_reply: Option<std::sync::mpsc::Receiver<String>> = None;
+    // The surface of the copy being walked, which the keyboard it borrowed goes to, and since
+    // when the keyboard has been away from it (a walking with no keys cannot be ended).
+    let mut hint_surface: Option<usize> = None;
+    let mut hint_keys_gone: Option<Instant> = None;
     let mut real_pointer: Option<(f32, f32)> = None;
     // A press of an agent's seat that was not let through, by button: its release is not either.
     let mut agent_held_back = [false; 5];
@@ -2523,10 +2527,19 @@ pub fn run(
                         // The walking needs the keyboard: with `on_demand` the compositor only
                         // gives it with a click, and a walk started from a key bind has had
                         // none —Esc did not cancel it and the letters went to the window
-                        // below—. It is asked for exclusively while the scene keeps wanting
-                        // it, as a field's `focus` does (see `Effect::FocusField`).
-                        if !have_keyboard && scene.surface().keyboard == Keyboard::OnDemand {
+                        // below—. It is borrowed exclusively for the copy being walked, by that
+                        // copy's own `keyboard:`, and given back when the walking ends, however
+                        // it ends (`Walking::give_back`): kept «while the scene wants it», as a
+                        // field's `focus` does, a scene with no `keyboard: … while` kept it for
+                        // good. A loan that was already there (a field's) is not the walking's.
+                        hint_surface = surface_of(h);
+                        hint_keys_gone = None;
+                        let own = hint_surface.and_then(|s| scene.surfaces.get(s)).map_or(scene.surface().keyboard, |s| s.keyboard);
+                        let has_it = have_keyboard && (key_surface.is_none() || key_surface == hint_surface);
+                        if !has_it && own == Keyboard::OnDemand && keyboard_lent.is_none() {
                             keyboard_lent = Some(Instant::now());
+                            loan_grace = None;
+                            walking.lend();
                         }
                         crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
                         // The whole list is a line nobody reads past the first row
@@ -2553,8 +2566,25 @@ pub fn run(
             }
             eprintln!("hints · prefix forgotten");
         }
+        // The keyboard gone from the walking for good (another window took it): the walking
+        // ends, as nobody could type a chord or Escape to it. Not on the first moment: on
+        // taking the keyboard exclusively a compositor may let it go and give it back.
+        if walking.on() && !have_keyboard && hint_keys_gone.is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) {
+            eprintln!("hints · off (the keyboard went elsewhere)");
+            walking.stop();
+        }
         if let Some(h) = walking.take_stopped() {
             crate::hint::unpublish(&scene, h, &mut facts);
+        }
+        // What the walking borrowed, back: Escape, a chord, emitting it again, its zones gone,
+        // the keyboard gone, the scene read again.
+        if walking.give_back() {
+            keyboard_lent = None;
+            loan_grace = None;
+        }
+        if !walking.on() {
+            hint_surface = None;
+            hint_keys_gone = None;
         }
         for (name, typed, mods, code) in key_presses {
             if walking.on() {
@@ -2727,6 +2757,7 @@ pub fn run(
         }
         for gained in &focus_changes {
             have_keyboard = *gained;
+            hint_keys_gone = if *gained || !walking.on() { None } else { hint_keys_gone.or(Some(Instant::now())) };
             crate::terminal::with(|r| r.window_keys = *gained);
             // Without the keyboard nothing is held: its coming up will not be heard.
             if !*gained {
@@ -2907,6 +2938,12 @@ pub fn run(
         let mut ripple_target = None;
         let mut keyboard_changed = false;
         let mut appointments: Vec<Instant> = Vec::new();
+        // The walking's own moment: the keyboard away from it long enough to end it.
+        if walking.on()
+            && let Some(t) = hint_keys_gone
+        {
+            appointments.push(t + Duration::from_millis(300));
+        }
 
         // The copies of a `screens: each` surface for monitors that are not
         // there (see `asleep`, below): their zones catch nothing.
@@ -3628,7 +3665,12 @@ pub fn run(
             keyboard_set = Some(mode);
             for l in &mut sheets {
                 let v = l.view.bounds();
-                let elsewhere = !typing_at.is_empty() && !typing_at.iter().any(|b| b[0] < v[2] && b[2] > v[0] && b[1] < v[3] && b[3] > v[1]);
+                // With no text cursor, a walking's borrowed keyboard goes to the copy it walks.
+                let elsewhere = if typing_at.is_empty() {
+                    walking.on() && hint_surface.is_some_and(|s| s != l.view.surface)
+                } else {
+                    !typing_at.iter().any(|b| b[0] < v[2] && b[2] > v[0] && b[1] < v[3] && b[3] > v[1])
+                };
                 let own = scene.surfaces.get(l.view.surface).map_or(mode, &mode_of);
                 let its = if !(l.open || l.view.popup.is_some()) {
                     Keyboard::Never
