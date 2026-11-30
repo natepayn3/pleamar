@@ -2536,7 +2536,8 @@ pub fn run(
                         // it ends (`Walking::give_back`): kept «while the scene wants it», as a
                         // field's `focus` does, a scene with no `keyboard: … while` kept it for
                         // good. A loan that was already there (a field's) is not the walking's.
-                        hint_surface = surface_of(h);
+                        // Outside every named surface's stretch, the scene's own (number 0).
+                        hint_surface = Some(surface_of(h).unwrap_or(0));
                         hint_keys_gone = None;
                         let own = hint_surface.and_then(|s| scene.surfaces.get(s)).map_or(scene.surface().keyboard, |s| s.keyboard);
                         let has_it = have_keyboard && (key_surface.is_none() || key_surface == hint_surface);
