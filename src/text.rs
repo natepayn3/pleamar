@@ -409,8 +409,9 @@ pub(crate) struct Typesetter {
     decoded: u64,
 }
 
-/// The most bytes of decoded live pictures the workshop keeps for a rebuild: 128 of 256 px.
-const LIVE_KEPT: usize = 32 << 20;
+/// The most bytes of decoded live pictures the workshop keeps for a rebuild: 32 of 256 px, or
+/// 2000 icons of 32. More was memory a hundred photos kept for good, for a rebuild that may not come.
+const LIVE_KEPT: usize = 8 << 20;
 
 impl Typesetter {
     pub(crate) fn new() -> Self {
@@ -2635,13 +2636,15 @@ mod tests {
         }
         assert_eq!(t.decoded, 100, "each one decoded once");
         assert!(t.shelves.height >= 4096, "the atlas grew where it was: {}", t.shelves.height);
-        // A rebuild of the same (a new scale's, a scene read again's) reads none of them again.
+        // A rebuild of the same reads again only what was not kept (`LIVE_KEPT` bytes of them).
+        let kept = t.live_kept.len() as u64;
+        assert!(kept > 0, "some are kept for a rebuild");
         let working = WorkingSet { layouts: HashSet::new(), live: files.iter().map(|f| (f.clone(), (256, 256))).collect() };
         let parcel = t.work(Job::Rebuild(working, Vec::new(), 1)).expect("a parcel");
         assert!(!parcel.exhausted);
         let Delivery::Rebuilt { snapshot, .. } = parcel.delivery else { panic!("a rebuild") };
         assert!(snapshot.live.values().all(|(slot, _)| slot.is_some()), "all of them in the rebuilt atlas");
-        assert_eq!(t.decoded, 100, "the rebuild put back what was decoded");
+        assert_eq!(t.decoded, 100 + (100 - kept), "the rebuild put back the {kept} kept without decoding them");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
