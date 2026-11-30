@@ -182,6 +182,21 @@ impl Index {
     }
 }
 
+/// What zone `k` is, from what it does, for one zone at a time (`hints`): the same as `describe` says
+/// (`role_with`), its triggers looked for among the scene's rules. `describe` keeps its `Index`.
+pub fn role_of(scene: &Scene, k: usize, z: &Zone) -> Role {
+    let mut t = (false, false, false);
+    for r in &scene.rules {
+        if let Some((zk, how)) = trigger_zone(&r.when)
+            && zk == k
+        {
+            add_trigger(&mut t, how);
+        }
+    }
+    let is_field = scene.instrs.iter().any(|i| matches!(i, Instr::Field { zone, .. } if *zone == z.id));
+    role_with(scene, z, is_field, t)
+}
+
 fn role_with(scene: &Scene, z: &Zone, is_field: bool, (presses, drags, wheels): (bool, bool, bool)) -> Role {
     // Said by the scene (`role: toggle`), it is that.
     if let Some(r) = z.told.as_ref().and_then(|t| t.role) {

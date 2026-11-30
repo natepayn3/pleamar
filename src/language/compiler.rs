@@ -3213,6 +3213,7 @@ impl<'a> Compiler<'a> {
             name: name.clone(),
             capacity,
             fields: vec![text("key"), number("x"), number("y"), number("w"), number("h"), number("zx"), number("zy"), text("target"), number("lit")],
+            key: None,
         };
         let mut how_many = 0;
         self.declare_rows(&name, &model, &mut how_many).map_err(|m| CompileError::at(n.line, n.col, m))?;
