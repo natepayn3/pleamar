@@ -443,6 +443,8 @@ struct Compiler<'a> {
     /// A layout with `view:` working out its own window (see `stack`): the fact
     /// its `for` starts from (`feed.first`), and the model that `for` walks.
     auto_window: Option<(FactId, FactId, Option<String>)>,
+    /// How many groups we are inside: `hints` only exists within one, and walks it.
+    group_depth: usize,
     /// Where each fact's type is in `e.types`, by its name: the first one, as a search
     /// from the start finds it. Brought up to date as it is asked (`e.types` only grows).
     /// Every bare name in a sum or a comparison asks whether it is an enum, and searching
@@ -701,6 +703,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
     };
     let mut o = Compiler {
         e: Scene::default(),
+        group_depth: 0,
         generated: &generated,
         translations: Vec::new(), untranslated: Default::default(),
         props: HashMap::default(), facts: HashMap::default(), signals: HashMap::default(), texts: HashMap::default(), images: HashMap::default(), figures: HashMap::default(), shaders: HashMap::default(), models: HashMap::default(),
@@ -3124,7 +3127,127 @@ impl<'a> Compiler<'a> {
     // ── what gets painted ───────────────────────────────────────
 
     /// A group: its properties (transform, opacity) and its children in order.
+    /// `hints search { keys: "asdfghjkl"; roles: button, toggle, field }` — the
+    /// group it is written in, walked by letters. Its name is a signal of its own:
+    /// `emit search` turns the walking on, and emitting it again turns it off.
+    ///
+    /// It draws nothing in this version: what it says is which zones it offers —
+    /// those whose instruction falls in its group's stretch — and how they are
+    /// answered. The keys are taken while it is on, and picking one is a press,
+    /// through the same path a hand takes.
+    fn hints(&mut self, n: &'a Node, c: &mut Cur<'a>) -> R<()> {
+        let local = c.id("a name for the hints")?;
+        let name = self.declare(&local);
+        // Its rows hang from its name (`walk.count`, `walk.0.key`), so it is a
+        // name with parts: without this, inside a copy per monitor the name is
+        // aliased to `walk#screen0` and `walk.count` stops resolving.
+        if let Some(e) = self.scopes.last_mut().map(std::rc::Rc::make_mut) {
+            e.with_parts.insert(local.clone());
+        }
+        c.expect_end()?;
+        if self.group_depth == 0 {
+            return Err(CompileError::at(n.line, n.col, "`hints` walks the group it is written in: write it inside that group, not at the scene's level"));
+        }
+        let mut hint = crate::scene::Hint::default();
+        let mut p = self.properties(n, vocab::properties("hints"))?;
+        if let Some(c) = p.get_mut("keys") {
+            let said = c.string()?;
+            c.expect_end()?;
+            let mut keys: Vec<char> = Vec::new();
+            for ch in said.chars() {
+                let ch = ch.to_ascii_lowercase();
+                if !ch.is_ascii_alphanumeric() || keys.contains(&ch) {
+                    continue;
+                }
+                keys.push(ch);
+            }
+            if keys.len() < 2 {
+                return Err(CompileError::at(n.line, n.col, "`keys:` needs at least two different letters to walk with"));
+            }
+            hint.keys = keys;
+        }
+        if let Some(c) = p.get_mut("roles") {
+            let mut roles = Vec::new();
+            loop {
+                roles.push(interned(&c.one_of(crate::scene::HINT_ROLES, "a role a zone may have")?));
+                if !c.sym(",") {
+                    break;
+                }
+            }
+            c.expect_end()?;
+            hint.roles = roles;
+        }
+        if let Some(c) = p.get_mut("except") {
+            let mut names = Vec::new();
+            loop {
+                names.push(c.id("the name of a zone left out")?);
+                if !c.sym(",") {
+                    break;
+                }
+            }
+            c.expect_end()?;
+            hint.except = names;
+        }
+        if let Some(c) = p.get_mut("wait") {
+            hint.wait = c.dur()?;
+            c.expect_end()?;
+        }
+        // What the scene draws: a model of its own, under the element's name,
+        // so `for h in walk` works as any other list does. Its rows are the
+        // chords the engine will fill, and they cost two properties each — but
+        // only `count` of them are read or drawn, so room is nearly free.
+        let capacity = match p.get_mut("max") {
+            Some(c) => {
+                let rows_wanted = c.num()? as usize;
+                c.expect_end()?;
+                if !(1..=1024).contains(&rows_wanted) {
+                    return Err(CompileError::at(n.line, n.col, "`max` goes from 1 to 1024 rows: each one costs two properties of the scene, and every copy of the scene pays for all of them"));
+                }
+                rows_wanted
+            }
+            None => 64,
+        };
+        let text = |name: &str| crate::scene::Field { name: name.to_owned(), kind: crate::scene::FieldType::Text, fallback: crate::scene::FieldValue::Text(String::new()) };
+        let number = |name: &str| crate::scene::Field { name: name.to_owned(), kind: crate::scene::FieldType::Number, fallback: crate::scene::FieldValue::Number(0.0) };
+        let model = crate::scene::Model {
+            name: name.clone(),
+            capacity,
+            fields: vec![text("key"), number("x"), number("y"), number("w"), number("h"), number("zx"), number("zy"), text("target"), number("lit")],
+        };
+        let mut how_many = 0;
+        self.declare_rows(&name, &model, &mut how_many).map_err(|m| CompileError::at(n.line, n.col, m))?;
+        self.e.models.push(model);
+        let mut rows = Vec::with_capacity(capacity);
+        for k in 0..capacity {
+            let t = |f: &str| self.texts.get(&format!("{name}.{k}.{f}")).copied();
+            let num_of = |f: &str| self.facts.get(&format!("{name}.{k}.{f}")).copied();
+            match (t("key"), num_of("x"), num_of("y"), num_of("w"), num_of("h"), num_of("zx"), num_of("zy"), t("target"), num_of("lit")) {
+                (Some(key), Some(x), Some(y), Some(w), Some(h), Some(zx), Some(zy), Some(target), Some(lit)) => rows.push(crate::scene::HintRow { key, x, y, w, h, zx, zy, target, lit }),
+                _ => return Err(CompileError::at(n.line, n.col, "the rows of the hints could not be made: this is a gap in pleamar, not in the scene")),
+            }
+        }
+        let count = match self.facts.get(&format!("{name}.count")) {
+            Some(id) => *id,
+            None => return Err(CompileError::at(n.line, n.col, "the count of the hints could not be made: this is a gap in pleamar, not in the scene")),
+        };
+        hint.model = Some(crate::scene::HintRows { count, rows });
+        let s = match self.signals.get(&local) {
+            Some(existing) => *existing,
+            None => self.e.signal(interned(&local)),
+        };
+        self.signals.insert(local, s);
+        hint.signal = Some(s);
+        self.e.hints.push(hint);
+        Ok(())
+    }
+
     fn group(&mut self, entries: impl Iterator<Item = &'a Entry>) {
+        // The stretch of instructions this group is, and the `hints` born in it:
+        // a `hints` element walks its group, and the group only knows where it
+        // ends once everything inside has been read.
+        let opened = self.e.instrs.len();
+        let first_hint = self.e.hints.len();
+        self.group_depth += 1;
         let entries: Vec<&'a Entry> = entries.collect();
         // The zones of this group that are named with `.hover` or `.pressed`
         // get their springs before anything is read: a zone goes after what it
@@ -3159,6 +3282,13 @@ impl<'a> Compiler<'a> {
         // A clip holds until the end of its group.
         for _ in 0..clips {
             self.e.paint(Instr::Clip(None));
+        }
+        self.group_depth -= 1;
+        let closed = self.e.instrs.len();
+        for h in &mut self.e.hints[first_hint..] {
+            if h.instrs.start == 0 && h.instrs.end == 0 {
+                h.instrs = opened..closed;
+            }
         }
     }
 
@@ -3908,6 +4038,7 @@ impl<'a> Compiler<'a> {
                 "input" => self.input_field(n)?,
                 "window" => self.window(n)?,
                 "terminal" => self.terminal(n)?,
+                "hints" => self.hints(n, &mut c)?,
                 "clip" => {
                     let margin = if c.word("inset") { c.num()? } else { 0.0 };
                     let from = c.i;

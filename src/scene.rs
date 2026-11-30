@@ -1952,6 +1952,85 @@ pub struct ZBlock {
     pub parent: u32,
 }
 
+/// A `hints` element: walking the group it is written in by letters.
+///
+/// It draws nothing of its own: what it says is which zones belong to it and
+/// which chords they answer to. The keys are taken while it is on, and picking
+/// one is a press, through the same path a hand takes.
+#[derive(Clone, Debug)]
+pub struct Hint {
+    /// The instructions of the group it is written in. A zone belongs to it
+    /// when the instruction that places it falls in here —the same rule the
+    /// render uses to hide a group's zones, and precise to the instruction.
+    pub instrs: std::ops::Range<usize>,
+    /// The letters it offers, in the order they were written.
+    pub keys: Vec<char>,
+    /// The roles a zone must have to be offered (`role_of`, in the agent).
+    pub roles: Vec<&'static str>,
+    /// Zones left out by name.
+    pub except: Vec<String>,
+    /// The signal that turns it on and off: the element's own name.
+    pub signal: Option<SignalId>,
+    /// The rows the scene draws: the model the engine fills, under the element's
+    /// own name. `None` until the compiler has made it.
+    pub model: Option<HintRows>,
+    /// How long a chord waits for its next key.
+    pub wait: std::time::Duration,
+}
+
+impl Default for Hint {
+    fn default() -> Self {
+        Hint {
+            instrs: 0..0,
+            keys: HINT_KEYS.chars().collect(),
+            roles: HINT_ROLES.to_vec(),
+            except: Vec::new(),
+            signal: None,
+            model: None,
+            wait: std::time::Duration::from_millis(900),
+        }
+    }
+}
+
+/// What the engine writes for the scene to draw: one row per chord it offers.
+///
+/// Nothing here is drawn by the engine. The scene reads `walk.0.key`,
+/// `walk.0.x` … and paints them however it likes, with its own shapes, its own
+/// springs and its own gestures.
+#[derive(Clone, Debug)]
+pub struct HintRows {
+    /// How many rows are worth reading now: `walk.count`.
+    pub count: FactId,
+    pub rows: Vec<HintRow>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HintRow {
+    /// The chord, as it is written over the zone.
+    pub key: TextId,
+    /// The zone's box, in the logical pixels of the surface.
+    pub x: FactId,
+    pub y: FactId,
+    pub w: FactId,
+    pub h: FactId,
+    /// The zone's own corner, in the same pixels: its label is drawn elsewhere —kept
+    /// apart from the other labels— and the scene draws a thread back to this box.
+    pub zx: FactId,
+    pub zy: FactId,
+    /// The zone's name, as `describe` would say it.
+    pub target: TextId,
+    /// 1 while this one still answers to what has been typed, 0 while it does not.
+    pub lit: FactId,
+}
+
+/// The letters a `hints` element offers when it does not say: the home row
+/// first, so a small panel is walked without leaving it.
+pub const HINT_KEYS: &str = "asdfghjklqwertyuiopzxcvbnm";
+
+/// The roles a zone may have to be offered when it does not say. A `slider` is
+/// not one of them: a press on it would set its value.
+pub const HINT_ROLES: &[&str] = &["button", "toggle", "tab", "link", "item", "field"];
+
 /// Where the groups with `z:` are drawn this frame: the instructions in the
 /// order they are painted, and each zone's place in it (bigger, on top).
 /// Shared: a round hands it on to the drawing without copying it, and two
@@ -2570,6 +2649,8 @@ pub struct Scene {
     pub sources: Vec<String>,
     /// The groups with `z:`, drawn over or under their siblings by it.
     pub zblocks: Vec<ZBlock>,
+    /// The `hints` elements of the scene, each with the group it walks.
+    pub hints: Vec<Hint>,
     /// `hit.hover` and `hit.pressed`: springs the render moves by itself, from
     /// 0 to 1 while the pointer is over the zone and while it is pressed.
     pub zone_springs: Vec<(ZoneId, PropId, PropId)>,

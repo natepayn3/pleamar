@@ -10,7 +10,7 @@ pub const STATEMENTS: &[&str] = &[
     "body", "ellipse", "box", "arc", "line", "path", "input", "clip", "group", "popup",
     "component", "children", "repeat", "for", "row", "column", "grid", "pages", "space", "between",
     "layer", "on", "every", "blink", "wave", "spin", "follow", "look", "gesture", "posture",
-    "translations", "windows", "window", "terminal",
+    "translations", "windows", "window", "terminal", "hints",
 ];
 
 /// What a library can declare.
@@ -32,6 +32,7 @@ pub const PROPERTIES: &[(&str, &[&str])] = &[
     ("image", &["at", "size", "opacity", "tint", "cell", "fit", "show", "grow", "place"]),
     ("window", &["at", "size", "ask", "opacity", "show", "maximized"]),
     ("terminal", &["at", "size", "family", "font_size", "line_height", "colors", "cursor", "selection", "command", "folder", "env", "run", "opacity", "show", "label", "agent", "place", "grow"]),
+    ("hints", &["keys", "roles", "except", "wait", "max"]),
     ("figure", &["at", "size", "scale", "rotate", "pivot", "color", "opacity", "blend", "stroke", "show", "grow", "place"]),
     ("shader", &["at", "size", "corner", "opacity", "show", "values", "colors", "grow", "place"]),
     ("particles", &["at", "area", "count", "life", "speed", "direction", "spread", "gravity", "drag", "size", "colors", "opacity", "shape", "emit", "burst", "show"]),
@@ -105,6 +106,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("column", "`column { gap: 8 }` — children one under the other. Same properties as `row`."),
     ("space", "`space 12` — a gap of that size inside a layout."),
     ("between", "`between i { … }` — what goes between every two children of a layout, with its position."),
+    ("hints", "`hints search { keys: \"asdfghjkl\"; roles: button, toggle, field; wait: 900ms }` — walk the group it is written in: emitting its name (`emit search`) offers each zone a chord, the keys are taken while it is on, and the one picked is pressed as a hand would. `except:` leaves zones out. Escape cancels, Backspace takes a letter back."),
     ("layer", "`layer mouth { smile while happy }` — who wins when several want the same thing, and how it hands over."),
     ("on", "`on press hit { open = true }` — a rule: when something happens, this. Also `on some_event`."),
     ("every", "`every 2s { … }` · `every 2s..6s while awake { … }` — a rule on a clock."),

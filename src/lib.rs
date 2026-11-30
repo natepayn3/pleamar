@@ -42,6 +42,7 @@ pub mod gpu;
 mod agent;
 mod alloc_report;
 mod a11y;
+mod hint;
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 mod layout;

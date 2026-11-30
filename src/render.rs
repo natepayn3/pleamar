@@ -547,6 +547,16 @@ pub fn run(
     let mut reader_dirty = false;
     let mut reader_next = crate::clock::now();
     let mut reader_acts: std::collections::VecDeque<(usize, crate::a11y::Ask)> = std::collections::VecDeque::new();
+    // Walking a panel by its letters: which `hints` element is on, what has
+    // been typed, and the zone that was picked and waits for its press.
+    let mut walking = crate::hint::Walking::default();
+    let mut hint_wanted: Option<usize> = None;
+    // What it walked, as its boxes were last round, and whether they moved: once they settle,
+    // the walking is done again over the new ones (a page scrolled, a list grew).
+    let mut hint_seen: Vec<Option<[f32; 4]>> = Vec::new();
+    let mut hint_moved = false;
+    let mut hint_pick: Option<usize> = None;
+    let mut hint_reply: Option<std::sync::mpsc::Receiver<String>> = None;
     let mut real_pointer: Option<(f32, f32)> = None;
     // A press of an agent's seat that was not let through, by button: its release is not either.
     let mut agent_held_back = [false; 5];
@@ -1592,11 +1602,23 @@ pub fn run(
                     let _ = reply_to.send(r);
                 }
                 ToRender::Signal(name) => match scene.signals.iter().position(|s| s.0 == name) {
-                    Some(i) => signals.push((i, true, None)),
+                    Some(i) => {
+                        signals.push((i, true, None));
+                        // A `hints` element answers to its own name: emitting it
+                        // starts the walking, and emitting it again ends it.
+                        if let Some(h) = scene.hints.iter().position(|h| h.signal.is_some_and(|s| s.0 as usize == i)) {
+                            hint_wanted = Some(h);
+                        }
+                    }
                     None => eprintln!("render · I don't know the event '{name}'"),
                 },
                 ToRender::ExternalSignal(name, payload) => match scene.signals.iter().position(|s| s.0 == name) {
-                    Some(i) => signals.push((i, false, payload)),
+                    Some(i) => {
+                        signals.push((i, false, payload));
+                        if let Some(h) = scene.hints.iter().position(|h| h.signal.is_some_and(|s| s.0 as usize == i)) {
+                            hint_wanted = Some(h);
+                        }
+                    }
                     None => eprintln!("render · I don't know the event '{name}'"),
                 },
                 // Already told to the logic, in its place among the orders: the rules run, nothing goes out again.
@@ -2195,7 +2217,15 @@ pub fn run(
             }
         }
         // ── an agent's hand ─────────────────────────────────────
-        if acting.is_some() || !acts.is_empty() || !reader_acts.is_empty() {
+        // What a `hints` pick answered is written where the log is, as a press by
+        // name does: the zone is known, so there is no name to look up.
+        if let Some(rx) = &hint_reply
+            && let Ok(said) = rx.try_recv()
+        {
+            eprintln!("hints · {}", said.trim());
+            hint_reply = None;
+        }
+        if acting.is_some() || !acts.is_empty() || !reader_acts.is_empty() || hint_pick.is_some() {
             let c = Ctx { props: &props, facts: &facts, seen: None };
             let absent: Vec<std::ops::Range<usize>> = scene.spans.iter().filter(|t| scene.surfaces.get(t.surface).is_some_and(|s| s.instance > 0) && !sheets.iter().any(|l| l.view.surface == t.surface)).map(|t| t.instrs.clone()).chain(scene.pages_asleep(c).into_iter().map(|p| p.instrs.clone())).collect();
             let gone = |at: usize| draw.hidden.get(at).copied().unwrap_or(false) || absent.iter().any(|r| r.contains(&at));
@@ -2213,9 +2243,23 @@ pub fn run(
             let person_sight = crate::agent::Sight { person: true, shown: sight.shown.clone(), ..sight };
             let now = crate::clock::now();
             if acting.is_none()
+                && let Some(k) = hint_pick.take()
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let name = scene.zones.get(k).map(|z| z.id.split("#screen").next().unwrap_or(z.id).to_owned()).unwrap_or_default();
+                let act = crate::agent::Act::Press { name, button: 0, count: 1 };
+                match Acting::plan(&scene, c, &sight, act, tx, &texts, open_surfaces(&scene, &sheets), Some(k)) {
+                    Ok(a) => {
+                        acting = Some(a);
+                        hint_reply = Some(rx);
+                    }
+                    Err((_, m)) => eprintln!("hints · {}", m.trim()),
+                }
+            }
+            if acting.is_none()
                 && let Some((act, reply)) = acts.pop_front()
             {
-                match Acting::plan(&scene, c, &sight, act, reply, &texts, open_surfaces(&scene, &sheets)) {
+                match Acting::plan(&scene, c, &sight, act, reply, &texts, open_surfaces(&scene, &sheets), None) {
                     Ok(a) => acting = Some(a),
                     Err((reply, m)) => {
                         let _ = reply.send(m + "\n");
@@ -2410,7 +2454,111 @@ pub fn run(
             }
         }
         let mut submitted: Vec<usize> = Vec::new();
+        // ── walking a panel by its letters ──────────────────────
+        if let Some(first) = hint_wanted.take() {
+            // One `hints` element has one name, and a scene copied per monitor has
+            // one per copy: the same name, each with its own group. Which copy to
+            // walk: the one with a zone under the pointer — the monitor someone is
+            // working on — and else the one with the most zones, so a panel that is
+            // open wins over another monitor's bar, which has zones to offer too.
+            let sig = scene.hints.get(first).and_then(|h| h.signal);
+            if walking.current().is_some_and(|h| scene.hints.get(h).and_then(|h| h.signal) == sig) {
+                walking.stop();
+                eprintln!("hints · off");
+            } else {
+                let c = Ctx { props: &props, facts: &facts, seen: None };
+                let absent: Vec<std::ops::Range<usize>> = scene.spans.iter().filter(|t| scene.surfaces.get(t.surface).is_some_and(|s| s.instance > 0) && !sheets.iter().any(|l| l.view.surface == t.surface)).map(|t| t.instrs.clone()).collect();
+                let (live, bounds) = ZoneMemo::fresh(&scene, c, &draw.hidden, &absent);
+                let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
+                let limit_of = |h: usize| scene.hints[h].model.as_ref().map_or(16, |m| m.rows.len());
+                //  Which copy to walk: the one with the most zones —the panel that is open, and not
+                //  another monitor's bar, which has a few. It needs no notion of focus or of the
+                //  compositor: the panel that is drawn is the one with zones. Between two that offer
+                //  as much, the one whose surface has the keyboard.
+                let surface_of = |h: usize| {
+                    let at = scene.hints[h].instrs.start;
+                    scene.spans.iter().find(|t| t.instrs.contains(&at)).map(|t| t.surface)
+                };
+                // (n, the copy, whether it has the keyboard)
+                let mut best: Option<(usize, usize, bool)> = None;
+                for h in 0..scene.hints.len() {
+                    if scene.hints[h].signal != sig {
+                        continue;
+                    }
+                    let n = walking.start(&scene, h, &live, &bounds, &shown, limit_of(h));
+                    if n == 0 {
+                        continue;
+                    }
+                    let mine = key_surface.is_some_and(|s| surface_of(h) == Some(s));
+                    let better = match best {
+                        None => true,
+                        Some((bn, _, bmine)) => n > bn || (n == bn && mine && !bmine),
+                    };
+                    if better {
+                        best = Some((n, h, mine));
+                    }
+                }
+                match best {
+                    Some((n, h, _)) => {
+                        // Started once more for the copy that won: the loop above
+                        // left the last one it tried as the walking's own.
+                        walking.start(&scene, h, &live, &bounds, &shown, limit_of(h));
+                        hint_seen.clear();
+                        hint_moved = false;
+                        // The walking needs the keyboard: with `on_demand` the compositor only
+                        // gives it with a click, and a walk started from a key bind has had
+                        // none —Esc did not cancel it and the letters went to the window
+                        // below—. It is asked for exclusively while the scene keeps wanting
+                        // it, as a field's `focus` does (see `Effect::FocusField`).
+                        if !have_keyboard && scene.surface().keyboard == Keyboard::OnDemand {
+                            keyboard_lent = Some(Instant::now());
+                        }
+                        crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
+                        // The whole list is a line nobody reads past the first row
+                        // of a panel that holds hundreds.
+                        let shown: Vec<&str> = walking.chords().iter().take(8).map(|c| c.as_str()).collect();
+                        let more = if n > shown.len() { format!(" … ({n} in all)") } else { String::new() };
+                        eprintln!("hints · {n} zones · {}{more}", shown.join(" "));
+                        //  Which copy walked and where the keyboard is: the pair that decides a
+                        //  multi-monitor mystery (`-` when unknown).
+                        let s = surface_of(h).map_or_else(|| "-".to_owned(), |s| s.to_string());
+                        let k = key_surface.map_or_else(|| "-".to_owned(), |k| k.to_string());
+                        eprintln!("hints · copy {h} on surface {s}, keyboard on {k}");
+                    }
+                    None => eprintln!("hints · nothing to walk here"),
+                }
+            }
+        }
+        if walking.on() && walking.expired() {
+            // Only the half-typed chord is forgotten: the badges stay lit until
+            // a chord is pressed or Escape, however long a person takes.
+            walking.forget_prefix();
+            if let Some(h) = walking.current() {
+                crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
+            }
+            eprintln!("hints · prefix forgotten");
+        }
+        if let Some(h) = walking.take_stopped() {
+            crate::hint::unpublish(&scene, h, &mut facts);
+        }
         for (name, typed, mods, code) in key_presses {
+            if walking.on() {
+                match walking.answer(&scene, &name, typed.as_deref(), mods) {
+                    crate::hint::Answer::Pass => {}
+                    crate::hint::Answer::Taken => {
+                        // What is left to type changed: the badges say it now.
+                        if let Some(h) = walking.current() {
+                            crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
+                        }
+                        continue;
+                    }
+                    crate::hint::Answer::Cancel => continue,
+                    crate::hint::Answer::Pick(k) => {
+                        hint_pick = Some(k);
+                        continue;
+                    }
+                }
+            }
             // A terminal with the keys takes them all —Ctrl+C is its program's—,
             // except the ones the scene has a rule for (a new tab, closing one).
             {
@@ -2761,6 +2909,17 @@ pub fn run(
         {
             let c = Ctx { props: &props, facts: &facts, seen: None };
             zone_memo.update(&scene, &facts, &props, &draw.hidden, &absent, check_shortcuts);
+            // Whatever it offered must still be there: a zone that went away —the panel closed,
+            // the page changed, a row scrolled out— would be pressed blind, and its badge would
+            // stay painted over something else. One gone and the walking ends, badges and all
+            // (unpublished next round by `take_stopped`), and the keyboard it asked for is let go.
+            if walking.on() {
+                let dead = walking.zones().iter().filter(|k| !zone_memo.live.get(**k).copied().unwrap_or(false)).count();
+                if dead * 2 > walking.zones().len() {
+                    eprintln!("hints · off (most of what it offered is gone)");
+                    walking.stop();
+                }
+            }
             // A zone that only moved —alive before and now— under a pointer
             // that did nothing this round is not entered or left by it: the
             // person did not go anywhere. A row laid out again by a text
@@ -3361,6 +3520,22 @@ pub fn run(
             }
         }
 
+            if walking.on() && let Some(h) = walking.current() {
+                let now: Vec<Option<[f32; 4]>> = walking.zones().iter().map(|k| zone_memo.bounds.get(*k).copied().flatten()).collect();
+                if now != hint_seen {
+                    hint_seen = now;
+                    hint_moved = true;
+                } else if hint_moved {
+                    hint_moved = false;
+                    let limit = scene.hints.get(h).and_then(|x| x.model.as_ref()).map_or(16, |m| m.rows.len());
+                    let shown: Vec<[f32; 4]> = sheets.iter().filter(|s| s.open).map(|s| s.view.bounds()).collect();
+                        if walking.start(&scene, h, &zone_memo.live, &zone_memo.bounds, &shown, limit) > 0 {
+                        crate::hint::publish(&scene, h, &walking, &mut texts, &mut facts);
+                        eprintln!("hints · walked again (what it offered settled)");
+                    }
+                }
+            }
+
         // The keyboard, only while the scene wants it: a closed launcher cannot
         // keep it. And if it asked for the focus for a field without having it,
         // exclusively until it arrives (see `Effect::FocusField`).
@@ -3804,6 +3979,12 @@ pub fn run(
                     Effect::Signal(s, payload) => {
                         let v = payload.as_ref().map(|e| e.eval(Ctx { props: &props, facts: &facts, seen: None }));
                         signals.push((s.0 as usize, false, v));
+                        // A `hints`' name is a signal of its own: emitting it from one
+                        // of the scene's rules turns the walking on or off, as `--say`
+                        // does from outside.
+                        if let Some(h) = scene.hints.iter().position(|h| h.signal.is_some_and(|x| x.0 == s.0)) {
+                            hint_wanted = Some(h);
+                        }
                     }
                     Effect::SignalWith(s, values) => {
                         let c = Ctx { props: &props, facts: &facts, seen: None };
@@ -8828,7 +9009,12 @@ struct Acting {
 impl Acting {
     /// The steps for an action, or why it cannot be done (with whom to tell).
     #[allow(clippy::too_many_arguments, clippy::result_large_err)]
-    fn plan(scene: &Scene, c: Ctx, sight: &crate::agent::Sight, act: crate::agent::Act, reply: std::sync::mpsc::Sender<String>, texts: &[String], open: Vec<String>) -> Result<Acting, (std::sync::mpsc::Sender<String>, String)> {
+    /// The steps for an action. `at`: the zone it is for, when whoever asks
+    /// already knows it — a `hints` pick does, and a name is not enough there:
+    /// the same name exists on every copy of a monitor, and the first one on
+    /// screen is not always the one that was meant.
+    #[allow(clippy::too_many_arguments)]
+    fn plan(scene: &Scene, c: Ctx, sight: &crate::agent::Sight, act: crate::agent::Act, reply: std::sync::mpsc::Sender<String>, texts: &[String], open: Vec<String>, at: Option<usize>) -> Result<Acting, (std::sync::mpsc::Sender<String>, String)> {
         use crate::agent::Act;
         let now = crate::clock::now();
         let ms = |n: u64| now + Duration::from_millis(n);
@@ -8836,8 +9022,14 @@ impl Acting {
         let mut zone = usize::MAX;
         let name = act.name().to_owned();
         if !matches!(act, Act::Key { .. }) {
-            let Some(k) = crate::agent::locate(scene, c, &name, sight) else {
-                return Err((reply, format!("? there is nothing called '{name}' on screen: `describe` says what there is")));
+            let k = match at {
+                Some(k) => k,
+                None => {
+                    let Some(k) = crate::agent::locate(scene, c, &name, sight) else {
+                        return Err((reply, format!("? there is nothing called '{name}' on screen: `describe` says what there is")));
+                    };
+                    k
+                }
             };
             zone = k;
             if let Err(m) = crate::agent::reach_point(scene, c, k, sight) {
