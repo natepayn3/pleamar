@@ -116,3 +116,17 @@ fn a_scene_read_again_while_walking_goes_on_without_it() {
     assert!(!said.contains("panicked"), "{said}");
     assert!(done.success(), "{said}");
 }
+
+#[test]
+#[ignore = "films with a graphics card (a minute in debug on a software one); run with --ignored"]
+fn a_chord_presses_what_is_kept_for_a_person() {
+    if !has_card() {
+        eprintln!("no graphics card: not filmed");
+        return;
+    }
+    // `a` is the zone with `agent: no`: the chord pressed it with an agent's look, and it was
+    // refused («is for a person's hand»).
+    let (frames, said) = film("hints-person.plm", "got", "emit:walk@300 key:a@800");
+    assert!(!said.contains("for a person's hand"), "{said}");
+    assert_eq!(frames.last().unwrap()[0], 1.0, "`a` pressed the zone kept for a person: {said}");
+}

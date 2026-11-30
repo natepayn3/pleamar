@@ -1,0 +1,15 @@
+// expect: ok
+// A zone kept for a person's hand (`agent: no`): a chord is a person's key, and presses it
+// (`tests/hints_walk.rs`).
+scene Person {
+    surface { size: 420, 200 }
+    fact got = 0
+    zone box ok { from: 30, 30; size: 160, 36; label: "OK"; agent: no }
+    zone box no { from: 30, 90; size: 160, 36; label: "No" }
+    on press ok { got = 1 }
+    on press no { got = 2 }
+    hints walk { keys: "asdf"; max: 8 }
+    for h in walk {
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+    }
+}

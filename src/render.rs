@@ -2259,8 +2259,11 @@ pub fn run(
                 let (tx, rx) = std::sync::mpsc::channel();
                 let name = scene.zones.get(k).map(|z| z.id.split("#screen").next().unwrap_or(z.id).to_owned()).unwrap_or_default();
                 let act = crate::agent::Act::Press { name, button: 0, count: 1 };
-                match Acting::plan(&scene, c, &sight, act, tx, &texts, open_surfaces(&scene, &sheets), Some(k)) {
-                    Ok(a) => {
+                // A chord is a person's key: what is kept from agents (`agent: no`, a surface
+                // hidden from them) is theirs to press, and no agent's cursor goes there first.
+                match Acting::plan(&scene, c, &person_sight, act, tx, &texts, open_surfaces(&scene, &sheets), Some(k)) {
+                    Ok(mut a) => {
+                        a.person = true;
                         acting = Some(a);
                         hint_reply = Some(rx);
                     }
