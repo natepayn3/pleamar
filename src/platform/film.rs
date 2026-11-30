@@ -62,6 +62,13 @@ enum Writer {
 
 static FILM: OnceLock<Mutex<Film>> = OnceLock::new();
 
+/// The scale the film paints at (`PLEAMAR_FILM_SCALE=1.25`): a monitor at 125 %, its surfaces
+/// that many real pixels per logical one, as a fractional scale paints them. 1 if not said.
+pub fn scale() -> f32 {
+    static SCALE: OnceLock<f32> = OnceLock::new();
+    *SCALE.get_or_init(|| std::env::var("PLEAMAR_FILM_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| s.is_finite() && (0.5..=4.0).contains(s)).unwrap_or(1.0))
+}
+
 /// Filming from now on: the clock is virtual. `script` is a `--mouse` script.
 pub fn start(out: &str, fps: u32, script: Option<&str>, seconds: Option<f64>) -> Result<(), String> {
     let mut steps = Vec::new();
@@ -240,7 +247,8 @@ impl Film {
 
     /// The pointer, the clicks and the keycaps, on the frame.
     fn draw_marks(&mut self, frame: &mut [u8], size: (u32, u32), origin: (f32, f32), t: f32) {
-        let at = |p: (f32, f32)| (p.0 - origin.0, p.1 - origin.1);
+        let k = scale();
+        let at = |p: (f32, f32)| (p.0 * k - origin.0, p.1 * k - origin.1);
         for &(p, when) in &self.rings {
             let k = ((t - when) / RING_FOR).clamp(0.0, 1.0);
             if k < 1.0 {
@@ -391,15 +399,18 @@ impl super::Platform for FilmPlatform {
                 continue;
             }
             let px = (if s.width == 0 { MONITOR.0 } else { s.width }, if s.height == 0 { MONITOR.1 } else { s.height });
+            // Its real pixels, at the film's scale; the scene still measures it in logical ones.
+            let k = scale();
+            let real = (((px.0 as f32) * k).round().max(1.0) as u32, ((px.1 as f32) * k).round().max(1.0) as u32);
             if let Some(f) = FILM.get() {
-                f.lock().unwrap().sheets.push(Shot { id, origin: s.origin, px, pixels: None });
+                f.lock().unwrap().sheets.push(Shot { id, origin: (s.origin.0 * k, s.origin.1 * k), px: real, pixels: None });
             }
-            let frames = FilmFrames { sheet: id, px, textures: Vec::new(), latest: None, to_render: to_render.clone() };
+            let frames = FilmFrames { sheet: id, px: real, textures: Vec::new(), latest: None, to_render: to_render.clone() };
             let _ = to_render.send(ToRender::Sheet(Box::new(crate::gpu::NewSheet {
                 id,
                 target: crate::gpu::Target::Frames(Box::new(frames)),
                 window: Box::new(FilmWindow),
-                scale: 1.0,
+                scale: k,
                 size: px,
                 mhz: 60_000,
                 name: format!("film{}", if s.name.is_empty() { String::new() } else { format!(" · {}", s.name) }),

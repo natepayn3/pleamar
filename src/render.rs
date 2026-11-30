@@ -4794,6 +4794,7 @@ pub fn run(
         // others see them reduced, which shows much less than enlarged.
         let finest = sheets.iter().map(|l| l.scale).fold(1.0f32, f32::max);
         if atlas_stale || (finest - letters.scale()).abs() > 0.001 {
+            letters.set_sheets(&scene.images, &crate::text::sheet_images(&scene));
             letters.reset_boxed(finest, &scene.images, &scene.fonts, &crate::text::boxed_images(&scene));
             atlas_stale = false;
         }

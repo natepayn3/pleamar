@@ -818,9 +818,14 @@ them: which one, counted along the rows from 0, and how the sheet is divided
 it —`cell: floor(time * 10), 8`— or the logic does, with a fact; past the last
 one it starts again. Declare the image with the size of the **whole sheet** as
 it is drawn —eight frames of 64 across are `512, 64`— and draw it with the
-size of one. Each picture wants a pixel of nothing round it, as sheets
-usually have, or its neighbour shows at its edge when it lands between two
-pixels of the screen.
+size of one. A still image drawn only so, with the same `columns` and `rows`
+written as numbers wherever it is drawn, is **made cell by cell**: each cell
+fitted on its own into a whole number of real pixels, so at any scale (125 %,
+150 %) no cell takes in a row of the next one; and every cell is read only
+inside itself, half a pixel in from its edges, so its neighbour never shows at
+its edge when it lands between two pixels of the screen. (A sheet whose
+`columns` or `rows` come from a fact is made whole: then each picture still
+wants a pixel of nothing round it, as sheets usually have.)
 
 **Its own shape, and a box of another: `0, 0` and `fit:`.** Declared `0, 0`,
 an image is the file's own size and shape: its pixels as they are, whatever
@@ -1358,7 +1363,7 @@ In colour, with `markdown: true`: **`link:`** colours a link's words and an `@na
 text m.text { width: 420; size: 14; color: ink; markdown: true; link: #74b9ff }
 ```
 
-With `m.text` saying `se lo paso a [![@](agents/faces/bo.png){rows=48 fps=12 size=1.3}Bo](@Bo), **ya**`, Bo's face moves in the line, 1.3 times as tall as the letters, before the name; face and name are one link, pressed as an `@name` is (`on("link", …)` hears `@Bo`). In the plain text —what is copied, what `letter_*` counts, what an agent is told— a picture is one letter (`U+10FFFD`, of a private plane no font draws), and it is copied and told as its words, the alt between `[` and `]`: that line is copied as `se lo paso a @Bo, ya`. While the picture loads, and if it never does, its box is empty: the words around it do not move. Many in a long text cost little: the layout that places them is kept as any text's is, the picture is loaded once at the size its cell is drawn at and shared by every text that shows it at that size, and only the cell changes from frame to frame.
+With `m.text` saying `se lo paso a [![@](agents/faces/bo.png){rows=48 fps=12 size=1.3}Bo](@Bo), **ya**`, Bo's face moves in the line, 1.3 times as tall as the letters, before the name; face and name are one link, pressed as an `@name` is (`on("link", …)` hears `@Bo`). In the plain text —what is copied, what `letter_*` counts, what an agent is told— a picture is one letter (`U+10FFFD`, of a private plane no font draws), and it is copied and told as its words, the alt between `[` and `]`: that line is copied as `se lo paso a @Bo, ya`. While the picture loads, and if it never does, its box is empty: the words around it do not move. **A sheet is made cell by cell**, each cell a whole number of real pixels at the size it is drawn, and drawn one texel to a pixel on whole pixels: no cell ever shows a sliver of the one beside it, at 100 %, 125 %, 150 % or 200 %. Many in a long text cost little: the layout that places them is kept as any text's is, the picture is loaded once at the size its cell is drawn at and shared by every text that shows it at that size, and only the cell changes from frame to frame.
 
 **Its spacing: `paragraph: 9.5` and `list_indent: 2`.** A blank line between two blocks of a markdown text is a whole line by default; with `paragraph:` it is that tall in pixels. `list_indent:` puts that many spaces before every point of a list, the first level too (each level below adds three).
 

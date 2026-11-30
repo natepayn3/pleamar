@@ -2,6 +2,11 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **0.8.0-exp (exp2): a sheet of frames is made cell by cell.** Inline
+  pictures, and `cell:` with its grid in numbers: each frame a whole number of
+  real pixels, read only inside itself, so at 125 % a face from a strip no
+  longer jumps up and down or shows a sliver of the next frame.
+  `PLEAMAR_FILM_SCALE=1.25` films a scene as a monitor at that scale paints it.
 - **0.8.0-exp (exp2): pictures among the words.** `![alt](where){…}` in a text
   —markdown or plain— is a picture the size of a letter on the line: it wraps
   with the word it touches, sits in bold and in links without becoming them,

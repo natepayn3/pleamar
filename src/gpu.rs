@@ -3158,7 +3158,12 @@ impl DrawList {
                     // One read the size of its box (#161): that box in real pixels, with what a group
                     // scales it by (the atlas's scale is applied where it is asked for).
                     let grown = affine.m[0].hypot(affine.m[1]).max(affine.m[2].hypot(affine.m[3]));
-                    let (slot, next) = match tip.boxed_image(image.0 as usize, (d[2].abs() * grown, d[3].abs() * grown)) {
+                    // A sheet made cell by cell (`text::sheet_images`), or one read the size of its box.
+                    let made = match tip.sheet_image(image.0 as usize) {
+                        Some(slot) => Some(slot),
+                        None => tip.boxed_image(image.0 as usize, (d[2].abs() * grown, d[3].abs() * grown)),
+                    };
+                    let (slot, next) = match made {
                         Some(slot) => (slot, None),
                         None => tip.frame(image.0 as usize, texts, self.clock, self.reduced_motion),
                     };
@@ -3193,6 +3198,10 @@ impl DrawList {
                     let sharp = tip.is_pixel_art(image.0 as usize);
                     let at = self.element_count();
                     self.sprite(d, uv, a, rgb, false, sharp, affine, &clips);
+                    // A cell is read only inside itself: the filter never reaches the next one.
+                    if cell.is_some() && self.element_count() > at {
+                        self.elements[at * PER_ELEMENT + 14] = 1.0;
+                    }
                     // A picture of its own: its number in the second slot, for the
                     // shader and so a new one is a change, and drawn with it bound.
                     if slot.page > 0 && self.element_count() > at {
@@ -3739,14 +3748,17 @@ impl DrawList {
                         let s = tip_scale;
                         for placed in &m.pictures {
                             let Some(p) = md_inline.iter().find(|p| p.at == placed.at) else { continue };
-                            let d = [((x0 + placed.rect[0]) * s).round() / s, ((y0 + placed.rect[1]) * s).round() / s, placed.rect[2], placed.rect[3]];
+                            let d = [x0 + placed.rect[0], y0 + placed.rect[1], placed.rect[2], placed.rect[3]];
                             let b = affine.bounds([d[0], d[1], d[0] + d[2], d[1] + d[3]]);
                             if limit.is_some_and(|l| b[0] >= l[2] || b[2] <= l[0] || b[1] >= l[3] || b[3] <= l[1]) {
                                 continue;
                             }
-                            // The whole sheet, at the size each cell is drawn at.
+                            // The sheet made cell by cell, each cell the size it is drawn at in whole real
+                            // pixels (`text::sheet_name`); a still, the size it is drawn at.
                             let cell = ((d[2] * grown).round().max(1.0) as u32, (d[3] * grown).round().max(1.0) as u32);
-                            let Some(slot) = tip.named_image(&p.src, (cell.0 * p.columns, cell.1 * p.rows)) else { continue };
+                            let sheet = p.columns * p.rows > 1;
+                            let slot = if sheet { tip.named_image(&crate::text::sheet_name(&p.src, p.columns, p.rows, false), cell) } else { tip.named_image(&p.src, cell) };
+                            let Some(slot) = slot else { continue };
                             let (which, next) = p.cell(self.clock, self.reduced_motion);
                             if let Some(t) = next {
                                 self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
@@ -3755,8 +3767,17 @@ impl DrawList {
                             let (cx, cy) = ((which % p.columns) as f32, (which / p.columns) as f32);
                             let (w, h) = ((uv[2] - uv[0]) / p.columns as f32, (uv[3] - uv[1]) / p.rows as f32);
                             uv = [uv[0] + cx * w, uv[1] + cy * h, uv[0] + (cx + 1.0) * w, uv[1] + (cy + 1.0) * h];
+                            // Drawn as many real pixels as its cell has, centred on its box and on whole
+                            // pixels: one texel a pixel, the same at every frame and at any scale.
+                            let k = (s * grown).max(0.01);
+                            let (dw, dh) = (if slot.page > 0 || w < 1.0 { d[2] } else { w / k }, if slot.page > 0 || h < 1.0 { d[3] } else { h / k });
+                            let d = [((d[0] + (d[2] - dw) * 0.5) * s).round() / s, ((d[1] + (d[3] - dh) * 0.5) * s).round() / s, dw, dh];
                             let at = self.element_count();
                             self.sprite(d, uv, a, None, false, false, affine, &clips);
+                            if self.element_count() > at {
+                                // Read only inside its cell: never a sliver of the next frame.
+                                self.elements[at * PER_ELEMENT + 14] = 1.0;
+                            }
                             if slot.page > 0 && self.element_count() > at {
                                 self.elements[at * PER_ELEMENT + 1] = slot.page as f32;
                                 self.picture_marks.push((at as u32, slot.page));

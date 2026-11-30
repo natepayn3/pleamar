@@ -343,6 +343,13 @@ fn minify_taps(el: Element, per_px: vec2<f32>) -> i32 {
     return i32(min(el.color1.y, clamp(ceil(r), 2.0, 4.0)));
 }
 
+/// A point kept half a texel inside a piece (in texels), so a bilinear sample there is
+/// made only of the piece's own texels.
+fn inside_piece(at: vec2<f32>, piece: vec4<f32>) -> vec2<f32> {
+    let lo = min(piece.xy, piece.zw) + 0.5;
+    return clamp(at, lo, max(lo, max(piece.xy, piece.zw) - 0.5));
+}
+
 /// The pixel's footprint averaged, n × n bilinear samples spread over it
 /// (as a mip level would hold it, without one), each kept inside the piece
 /// —its own texels, never a neighbour's in the atlas—. `at` and the piece
@@ -691,11 +698,15 @@ fn shade(e: VertexOut) -> vec4<f32> {
             // A letter: its coverage is in its own atlas, which has no colour to read.
             t = vec4<f32>(0.0, 0.0, 0.0, textureSampleLevel(glyphs, atlas_sampler, at / vec2<f32>(textureDimensions(glyphs)), 0.0).r);
         } else if (el.header.y > 0.5) {
+            // A cell of a sheet (`color1.z`): read only inside it, half a texel in from its edges,
+            // so the filter never takes in a row or a column of the one beside it.
+            if (el.color1.z > 0.5) { at = inside_piece(at, el.uv); }
             let ppx = texels_per_pixel(el, vec2<f32>(1.0));
             let pn = minify_taps(el, ppx);
             if (pn > 1) { t = minified(picture, at, ppx, el.uv, pn); }
             else { t = textureSampleLevel(picture, atlas_sampler, at / vec2<f32>(textureDimensions(picture)), 0.0); }
         } else {
+            if (el.color1.z > 0.5) { at = inside_piece(at, el.uv); }
             let apx = texels_per_pixel(el, vec2<f32>(1.0));
             let an = minify_taps(el, apx);
             if (an > 1) { t = minified(atlas, at, apx, el.uv, an); }

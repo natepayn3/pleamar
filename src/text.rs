@@ -1118,6 +1118,9 @@ impl Typesetter {
     /// One bigger than a quarter of the atlas (a wallpaper at a monitor's
     /// size) is a picture of its own.
     fn load_live(&mut self, name: &str, size: (u32, u32), into: Option<AtlasSlot>) -> Option<AtlasSlot> {
+        if let Some((columns, rows, sharp, src)) = sheet_of(name) {
+            return self.load_sheet(src, (columns, rows), sharp, size, into);
+        }
         if name.starts_with("thumbnails:") || name.starts_with("capture:") {
             return self.load_frame(name, size, self.live_px(size), into);
         }
@@ -1138,6 +1141,42 @@ impl Typesetter {
         let px = if big { self.picture_px(&path, px) } else { px };
         let rgba = rasterize_image(&path, px, false)?;
         if big {
+            return Some(self.picture(px, rgba, into));
+        }
+        let slot = match into {
+            Some(s) if s.page == 0 && (s.width, s.height) == px => s,
+            _ => self.reserve(px.0, px.1)?,
+        };
+        self.upload(slot, rgba);
+        Some(slot)
+    }
+
+    /// A sheet of pictures, each of its cells `cell` big (logical, the scale put on here; `0, 0`:
+    /// each as big as the file's own), made one by one: every cell a whole number of real
+    /// pixels, made smaller or bigger on its own, so none takes in a row or a column of the
+    /// one beside it. Made whole, a strip of 48 faces 40 px tall drawn 18.2 px tall at 125 %
+    /// came out 1080 px for 48 cells, 22.5 each: half of them started half a pixel into the
+    /// one before, and the filter mixed each edge with its neighbour's (ola's faces jumped
+    /// up and down, and showed a sliver of the next one).
+    fn load_sheet(&mut self, src: &str, grid: (u32, u32), sharp: bool, cell: (u32, u32), into: Option<AtlasSlot>) -> Option<AtlasSlot> {
+        let (data, svg) = if let Some(key) = src.strip_prefix("data:") {
+            let data = data_image(key)?;
+            let svg = looks_like_svg(&data);
+            (data.as_ref().clone(), svg)
+        } else {
+            let path = if std::path::Path::new(src).is_absolute() { Some(std::path::PathBuf::from(src)) } else { scene_picture(src).or_else(|| crate::platform::icon(src)) }?;
+            (std::fs::read(&path).ok()?, path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+        };
+        let cell = if cell == (0, 0) {
+            // Its own pixels: the file's size shared among its cells.
+            let (w, h) = if svg { (64 * grid.0, 64 * grid.1) } else { image::load_from_memory(&data).ok().map(|i| (i.width(), i.height()))? };
+            ((w / grid.0).max(1), (h / grid.1).max(1))
+        } else {
+            self.image_px(None, cell, LIVE_BUDGET).0
+        };
+        let px = (cell.0 * grid.0, cell.1 * grid.1);
+        let rgba = rasterize_sheet(&data, svg, grid, cell, sharp)?;
+        if px.0 > ATLAS_SIZE - 2 || px.1 > ATLAS_SIZE - 2 || px.0 as u64 * px.1 as u64 > LIVE_BUDGET {
             return Some(self.picture(px, rgba, into));
         }
         let slot = match into {
@@ -1281,6 +1320,28 @@ fn live_name(name: &str) -> (&str, &str) {
     }
 }
 
+/// What a sheet of pictures (a strip of frames, a grid of tiles) is asked for by, as a live
+/// image: its grid with it, so the workshop makes it cell by cell (`rasterize_sheet`). The
+/// size it is asked at is then a cell's, not the whole sheet's. Starts with a byte no name
+/// of a file or an icon starts with.
+const SHEET: &str = "\u{1}sheet ";
+
+/// The name of `src` as a sheet of `columns` × `rows` (`sharp`: pixel art, each pixel a square).
+pub fn sheet_name(src: &str, columns: u32, rows: u32, sharp: bool) -> String {
+    format!("{SHEET}{columns}x{rows}{} {src}", if sharp { "s" } else { "" })
+}
+
+/// A sheet's name read back: its grid, whether it is pixel art, and what it is read from.
+fn sheet_of(name: &str) -> Option<(u32, u32, bool, &str)> {
+    let (grid, src) = name.strip_prefix(SHEET)?.split_once(' ')?;
+    let (grid, sharp) = match grid.strip_suffix('s') {
+        Some(g) => (g, true),
+        None => (grid, false),
+    };
+    let (c, r) = grid.split_once('x')?;
+    Some((c.parse::<u32>().ok()?.max(1), r.parse::<u32>().ok()?.max(1), sharp, src))
+}
+
 enum Job {
     Layout(LayoutKey, u32),
     Images(Vec<(ImageSource, (u32, u32))>, u32),
@@ -1370,6 +1431,10 @@ pub struct Texts {
     most: u32,
     /// The scene's images made the size of the box they are drawn in (#161): by their number.
     boxed: HashMap<usize, Boxed>,
+    /// The scene's images drawn a cell at a time (`cell:`, with the same columns and rows
+    /// wherever they are drawn): made cell by cell, as live sheets (`sheet_name`), by their
+    /// number: what they are read from, their grid, whether pixel art, and their declared size.
+    sheets: HashMap<usize, (String, (u32, u32), bool, (u32, u32))>,
 }
 
 /// An image declared `0, 0` that is only drawn with `fit: cover` or `fit: contain` (#161): it is not
@@ -1441,6 +1506,47 @@ pub fn boxed_images(scene: &crate::scene::Scene) -> Vec<(usize, bool)> {
         .collect()
 }
 
+/// The scene's still images drawn only a cell at a time (`cell: which, columns, rows`), with the
+/// same columns and rows, plain numbers, wherever they are drawn: each with its grid. They are
+/// made cell by cell (`Texts::sheet_image`), so no cell shows a sliver of the one beside it.
+pub fn sheet_images(scene: &crate::scene::Scene) -> Vec<(usize, (u32, u32))> {
+    use crate::scene::Instr;
+    // For each image: its grid, while every place it is drawn agrees on one.
+    let mut grids: Vec<Option<Option<(u32, u32)>>> = vec![None; scene.images.len()];
+    for i in &scene.instrs {
+        if let Instr::Image { image, cell, .. } = i {
+            let Some(g) = grids.get_mut(image.0 as usize) else { continue };
+            let this = cell.as_ref().and_then(|(_, c, r)| Some((c.constant()?.round().max(1.0) as u32, r.constant()?.round().max(1.0) as u32)));
+            *g = match (*g, this) {
+                (None, Some(t)) => Some(Some(t)),
+                (Some(Some(a)), Some(t)) if a == t => Some(Some(a)),
+                _ => Some(None),
+            };
+        }
+    }
+    let still = |path: &std::path::Path| {
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        let open = || std::fs::File::open(path).ok().map(std::io::BufReader::new);
+        match ext.as_str() {
+            "jpg" | "jpeg" | "svg" => true,
+            "png" => open().and_then(|r| image::codecs::png::PngDecoder::new(r).ok()).and_then(|d| d.is_apng().ok()).is_some_and(|apng| !apng),
+            "webp" => open().and_then(|r| image::codecs::webp::WebPDecoder::new(r).ok()).is_some_and(|d| !d.has_animation()),
+            _ => false,
+        }
+    };
+    grids
+        .iter()
+        .enumerate()
+        .filter_map(|(k, g)| {
+            let grid = (*g)??;
+            match scene.images.get(k) {
+                Some((ImageSource::File(p) | ImageSource::Pixels(p), _)) if grid != (1, 1) && still(p) => Some((k, grid)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// What the workshop is asked for in place of an image drawn the size of its box: nothing, yet.
 const BOXED: (u32, u32) = (u32::MAX, u32::MAX);
 
@@ -1490,7 +1596,7 @@ impl Texts {
     }
 
     fn new(to_workshop: Sender<Job>) -> Self {
-        Texts { to_workshop, layouts: HashMap::new(), requested: HashSet::new(), last: HashMap::new(), images: Vec::new(), animations: Vec::new(), sources: Vec::new(), live: HashMap::new(), live_requested: HashSet::new(), live_version: HashMap::new(), last_live: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), used: 1, mask_used: 1, pending_fit: Vec::new(), pending_pictures: Vec::new(), dropped_pictures: Vec::new(), pictures: HashSet::new(), unseen: HashMap::new(), generation: 0, scale: 1.0, working: WorkingSet::default(), recording: None, exhausted: false, rebuilding: false, too_large: None, height: ATLAS_SIZE, most: ATLAS_SIZE, boxed: HashMap::new() }
+        Texts { to_workshop, layouts: HashMap::new(), requested: HashSet::new(), last: HashMap::new(), images: Vec::new(), animations: Vec::new(), sources: Vec::new(), live: HashMap::new(), live_requested: HashSet::new(), live_version: HashMap::new(), last_live: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), used: 1, mask_used: 1, pending_fit: Vec::new(), pending_pictures: Vec::new(), dropped_pictures: Vec::new(), pictures: HashSet::new(), unseen: HashMap::new(), generation: 0, scale: 1.0, working: WorkingSet::default(), recording: None, exhausted: false, rebuilding: false, too_large: None, height: ATLAS_SIZE, most: ATLAS_SIZE, boxed: HashMap::new(), sheets: HashMap::new() }
     }
 
     pub fn scale(&self) -> f32 {
@@ -1580,9 +1686,32 @@ impl Texts {
         }
     }
 
-    /// The scene's images as the workshop loads them: those drawn the size of their box, not yet (see `Boxed`).
+    /// The scene's images as the workshop loads them: those drawn the size of their box, not yet (see `Boxed`),
+    /// nor the sheets, made cell by cell when they are drawn (`sheet_image`).
     fn to_load(&self) -> Vec<(ImageSource, (u32, u32))> {
-        self.sources.iter().enumerate().map(|(k, (s, size))| (s.clone(), if self.boxed.contains_key(&k) { BOXED } else { *size })).collect()
+        self.sources.iter().enumerate().map(|(k, (s, size))| (s.clone(), if self.boxed.contains_key(&k) || self.sheets.contains_key(&k) { BOXED } else { *size })).collect()
+    }
+
+    /// Which of the scene's images are sheets made cell by cell (`sheet_images`): said before
+    /// `reset_boxed`, which loads the rest.
+    pub fn set_sheets(&mut self, images: &[(ImageSource, (u32, u32))], sheets: &[(usize, (u32, u32))]) {
+        self.sheets = sheets
+            .iter()
+            .filter_map(|&(k, grid)| match images.get(k) {
+                Some((ImageSource::File(path), size)) => Some((k, (path.to_string_lossy().into_owned(), grid, false, *size))),
+                Some((ImageSource::Pixels(path), size)) => Some((k, (path.to_string_lossy().into_owned(), grid, true, *size))),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// Image `k` if it is a sheet made cell by cell: the whole sheet, each cell a whole number
+    /// of real pixels (or the one before while it arrives); `None` if it is not one.
+    pub fn sheet_image(&mut self, k: usize) -> Option<Option<AtlasSlot>> {
+        let (path, grid, sharp, size) = self.sheets.get(&k)?.clone();
+        // A cell's share of the size it was declared at (its shape kept: see `fit`).
+        let cell = if size == (0, 0) { (0, 0) } else { (((size.0 as f32) / grid.0 as f32).round().max(1.0) as u32, ((size.1 as f32) / grid.1 as f32).round().max(1.0) as u32) };
+        Some(self.live_image(k, &sheet_name(&path, grid.0, grid.1, sharp), cell))
     }
 
     /// Image `k` drawn in a box of `want` (logical: the atlas's scale is put on here), if it is one read the size of its box (#161);
@@ -2224,6 +2353,31 @@ fn sized_source(path: &std::path::Path, px: (u32, u32)) -> std::path::PathBuf {
     }
 }
 
+/// A sheet of `grid` pictures, each fitted into a cell of `cell` real pixels on its own (see
+/// `Typesetter::load_sheet`), side by side as they were: premultiplied RGBA, `cell × grid` big.
+/// The file's cells are its size shared evenly; one that does not divide evenly gives each
+/// cell its nearest whole pixels. An SVG is drawn whole, at the sheet's size.
+fn rasterize_sheet(data: &[u8], is_svg: bool, grid: (u32, u32), cell: (u32, u32), sharp: bool) -> Option<Vec<u8>> {
+    let px = (cell.0 * grid.0, cell.1 * grid.1);
+    if is_svg {
+        return rasterize_bytes(data, true, px, sharp);
+    }
+    let img = image::load_from_memory(data).ok()?;
+    let (w, h) = (img.width(), img.height());
+    let mut sheet = image::RgbaImage::new(px.0, px.1);
+    for row in 0..grid.1 {
+        for col in 0..grid.0 {
+            let edge = |k: u32, of: u32, n: u32| ((k as u64 * of as u64 + n as u64 / 2) / n as u64) as u32;
+            let (x0, x1) = (edge(col, w, grid.0), edge(col + 1, w, grid.0));
+            let (y0, y1) = (edge(row, h, grid.1), edge(row + 1, h, grid.1));
+            let one = fit_decoded(img.crop_imm(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)), cell, sharp);
+            let one = image::RgbaImage::from_raw(cell.0, cell.1, one)?;
+            image::imageops::replace(&mut sheet, &one, (col * cell.0) as i64, (row * cell.1) as i64);
+        }
+    }
+    Some(sheet.into_raw())
+}
+
 fn rasterize_bytes(data: &[u8], is_svg: bool, px: (u32, u32), sharp: bool) -> Option<Vec<u8>> {
     if is_svg {
         let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
@@ -2512,6 +2666,67 @@ mod tests {
         let key = LayoutKey::marked(r.text.clone(), laid, &Style::new(14.0, crate::scene::color(1.0, 1.0, 1.0)), Some(width)).blocked(r.blocks);
         let m = t.lay_out(&key);
         (r.text, m)
+    }
+
+    /// A strip of frames made cell by cell: at any scale, every pixel of a cell comes from its own
+    /// frame and none from the one above or below it (ola's faces at 125 % jumped and showed a
+    /// sliver of the next one when the strip was made whole: 22.5 pixels a cell).
+    #[test]
+    fn a_strip_made_cell_by_cell_never_takes_in_its_neighbour() {
+        // 48 frames of 40 × 40, one under another, each a solid colour of its own (and see-through
+        // round a disc in the middle, as a face is).
+        let frames = 48u32;
+        // One red, the next blue: a cell that took in its neighbour's rows would show the other.
+        let colour = |k: u32| if k % 2 == 0 { [220u8, 40, 30 + (k as u8 % 7)] } else { [30u8, 40, 220 - (k as u8 % 7)] };
+        let mut strip = image::RgbaImage::new(40, 40 * frames);
+        for (x, y, p) in strip.enumerate_pixels_mut() {
+            let k = y / 40;
+            let (dx, dy) = (x as f32 - 19.5, (y % 40) as f32 - 19.5);
+            let c = colour(k);
+            *p = if dx * dx + dy * dy < 17.0 * 17.0 { image::Rgba([c[0], c[1], c[2], 255]) } else { image::Rgba([0, 0, 0, 0]) };
+        }
+        let mut png = Vec::new();
+        strip.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        // 1.3 em of 14 px is 18.2 logical pixels: at 100, 125, 150 and 200 %.
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let side = (18.0 * scale).round() as u32;
+            let sheet = rasterize_sheet(&png, false, (1, frames), (side, side), false).unwrap();
+            assert_eq!(sheet.len() as u32, side * side * frames * 4, "at {scale}");
+            for k in 0..frames {
+                let c = colour(k);
+                for y in k * side..(k + 1) * side {
+                    for x in 0..side {
+                        let i = ((y * side + x) * 4) as usize;
+                        let (r, g, b, a) = (sheet[i] as f32, sheet[i + 1] as f32, sheet[i + 2] as f32, sheet[i + 3] as f32);
+                        if a < 8.0 {
+                            continue;
+                        }
+                        // Premultiplied: its colour over its alpha is its frame's (give or take a filter's
+                        // overshoot at the disc's edge), never towards the other one.
+                        let back = [r * 255.0 / a, g * 255.0 / a, b * 255.0 / a];
+                        let (own, other) = if k % 2 == 0 { (back[0], back[2]) } else { (back[2], back[0]) };
+                        assert!(own > 150.0 && other < 100.0 && (back[1] - 40.0).abs() < 40.0, "frame {k} at {scale}: pixel {x},{y} is {back:?}, not {c:?}");
+                    }
+                }
+                // The middle of each cell is its frame, whole.
+                let m = (((k * side + side / 2) * side + side / 2) * 4) as usize;
+                assert_eq!(sheet[m + 3], 255, "frame {k} at {scale}");
+            }
+        }
+        // A grid that does not divide the picture evenly: each cell its nearest whole pixels.
+        let sheet = rasterize_sheet(&png, false, (1, 7), (10, 10), false).unwrap();
+        assert_eq!(sheet.len(), 10 * 70 * 4);
+    }
+
+    #[test]
+    fn a_sheet_is_asked_for_by_its_grid() {
+        let name = sheet_name("/faces/ana.png", 1, 48, false);
+        assert_eq!(sheet_of(&name), Some((1, 48, false, "/faces/ana.png")));
+        assert_eq!(sheet_of(&sheet_name("tiles big.png", 8, 4, true)), Some((8, 4, true, "tiles big.png")));
+        // A version of it (`?2`) is the same sheet read again.
+        assert_eq!(live_name(&format!("{name}?2")).0, name);
+        assert_eq!(sheet_of("/faces/ana.png"), None);
+        assert_eq!(sheet_of("sheet 1x48 /faces/ana.png"), None);
     }
 
     #[test]
