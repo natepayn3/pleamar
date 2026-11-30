@@ -1,0 +1,6 @@
+// expect: error «`max` goes from 1 to 1024 rows»
+scene Walk {
+    surface { size: 200, 100 }
+    zone box save { from: 0, 0; size: 80, 40 }
+    hints walk { keys: "asdf"; max: 0 }
+}

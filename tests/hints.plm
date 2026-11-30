@@ -1,0 +1,21 @@
+// expect: ok
+// A panel walked by its letters: the zones of its group, each with a chord, and
+// the rows a scene draws them with. `except:` leaves one out, `roles:` keeps the
+// buttons and toggles, `wait:` how long a half chord waits, `max:` the rows.
+scene Walk {
+    surface { size: 480, 260 }
+    text answer = ""
+    fact open = true
+    box card { from: 20, 20; size: 240, 160; corner: 14; color: #1b1b1f }
+    zone box save { from: 40, 40; size: 96, 36; corner: 10; cursor: pointer; label: "Save" }
+    zone box close { from: 40, 90; size: 96, 36; corner: 10; cursor: pointer; label: "Close" }
+    zone box later { from: 40, 140; size: 96, 36; corner: 10; cursor: pointer; label: "Later" }
+    on press save { answer = "save" }
+    on press close { answer = "close" }
+    hints walk { keys: "asdfgh"; roles: button, toggle, tab, link, item, field; except: later; wait: 900ms; max: 32 }
+    for h in walk {
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+        text "{upper(h.key)}" { at: h.x, h.y; anchor: center; size: 10; color: #10161a }
+    }
+    text "{walk.count} · {answer}" { at: 300, 40; anchor: left center; size: 14; color: #f5f7f5 }
+}

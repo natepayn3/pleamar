@@ -1,0 +1,42 @@
+// Walking a panel by its letters: `hints` offers every zone of its group a
+// chord, and the model it publishes is what the scene draws it with. Click the
+// card to start walking, type a chord to press what it names, Escape to stop.
+//
+// `pleamar --scene examples/hints.plm`
+scene Hints {
+    surface { size: 560, 300; keyboard: on_demand }
+
+    fact last = 0
+    text said = "click the card, then a letter"
+
+    box card { from: 24, 24; size: 240, 220; corner: 16; color: #1b1b1f }
+    box rim { from: 24, 24; size: 240, 220; corner: 16; stroke: 1; color: #2b2b33 }
+
+    zone box open { from: 48, 48; size: 192, 40; corner: 12; cursor: pointer; label: "Open the folder" }
+    zone box copy { from: 48, 100; size: 192, 40; corner: 12; cursor: pointer; label: "Copy the name" }
+    zone box shut { from: 48, 152; size: 192, 40; corner: 12; cursor: pointer; label: "Close this" }
+    text "Open the folder" { at: 144, 68; anchor: center; size: 14; color: #f5f7f5 }
+    text "Copy the name" { at: 144, 120; anchor: center; size: 14; color: #f5f7f5 }
+    text "Close this" { at: 144, 172; anchor: center; size: 14; color: #f5f7f5 }
+
+    on press open { said = "open" }
+    on press copy { said = "copy" }
+    on press shut { said = "close" }
+    // The walk is a signal: the name of the element. A key bind would do the
+    // same from outside, `pleamar --say hints "emit walk"`.
+    on press card { emit walk }
+
+    text said { at: 288, 40; anchor: left center; size: 14; color: #9ed6bd }
+
+    // Every zone of this group —the three buttons and the card— by its letters.
+    // `max:` is how many labels fit in the model: two facts each.
+    hints walk { keys: "asdfghjkl"; wait: 900ms; max: 64 }
+
+    // What it publishes: where each label goes (already kept apart), the chord
+    // it still wants, and the box of what it names, for a thread back to it.
+    for h in walk {
+        line { from: h.x, h.y; to: h.zx + h.w * 0.5, h.zy + h.h * 0.5; width: 1.6; color: #9ed6bd; opacity: 60%; show: h.lit > 0.5 }
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+        text "{upper(h.key)}" { at: h.x, h.y; anchor: center; size: 10; weight: 700; color: #10161a }
+    }
+}

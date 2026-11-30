@@ -1,0 +1,6 @@
+// expect: error «a role a zone may have is button»
+scene Walk {
+    surface { size: 200, 100 }
+    zone box save { from: 0, 0; size: 80, 40 }
+    hints walk { roles: button, sandwich }
+}

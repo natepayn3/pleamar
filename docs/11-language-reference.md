@@ -300,6 +300,7 @@ scene Watching {
 | `let panel.x = orb.x + 62` · `let mint = #9ed6bd` | A name for an expression, or for a color. A small one is substituted where it is named; **a big one is computed once a frame** and what is named is that, so a chain of them —each naming the one before— costs a sum and not a product. A colour is the same, channel by channel. It is a colour when what it says is one: `#hex`, a colour's name, `rgb(…)`, `mix(…)` of colours, and `pick(i, #a, #b, …)` or `if(cond, #a, #b)` whose first choice is a colour, whole (`if(t == 0, skin == lens, …)` compares, and is numbers) |
 | `spring bouncy = 170, 12` | A spring of one's own: stiffness, damping. From the house: `lively`, `calm`, `quick`, `slow`, `gentle`, `pose`. Inline: `~spring(170, 12)`, or **`~620ms`**: the spring that gets there in that long without overshooting |
 | `zone box whole { at: …; size: …; active: expr }` | A zone that is not painted |
+| `hints search { keys: "asdfghjkl"; roles: button, toggle; wait: 900ms; max: 256; except: away }` | The zones of the group it is written in, each with a chord of its own: emitting its name (`emit search`, from a rule, the logic, or `--say`) starts the walking, and again stops it. `keys:` the letters (two or more; the home row if unsaid), `roles:` which zones (all six if unsaid), `except:` the names it leaves out, `wait:` how long a half-typed chord waits (900 ms), `max:` the rows of its model (1 to 1024, 64 if unsaid). See §13.1 |
 
 **The header says what it is; the block, what it holds.** A declaration's header names the thing and gives the few words that shape it: which one it is (`service clock`), what it is called (`as now`), how many fit (`max 8`), how deep it goes (`depth 3`). Its block holds what it contains: **fields** when it describes data —in a `model` or a `service`, `title: text` is a field called `title` that holds text—, **properties** when it sets something up, as in a `surface`, a `state` or a `zone`. So an option never takes the name of a field: a model can have one called `max` or `type`. And `windows win max 6` or `list children max 6 depth 3`, which have no block, say all they need in the header.
 
@@ -2052,6 +2053,57 @@ The zone's centre follows its current layout and transforms. The effect does
 not fire its `on press` rules. The logic can report the state as usual, or a
 shortcut can say `pleamar --say ripple "fact selected true"`.
 
+### 13.1. Walking the zones: `hints`
+
+**A panel, by its letters.** `hints walk { keys: "asdfghjkl" }` is written inside
+a group —the scene's own body is one— and offers **every zone of that group** a
+chord: a `hints` at the scene's level walks everything, one inside a panel walks
+that panel. While it is on, the keys are the walking's: a chord presses its zone
+as a hand would —the pointer goes, presses, lets go, the same path a `press`
+takes—, Escape ends it, Backspace takes a letter back, and a key that starts no
+chord starts again from nothing instead of ending. Its name is a **signal of its
+own**: `emit walk` turns it on, and again turns it off, from a rule, from the
+logic or from outside with `--say`.
+
+It draws nothing. What the scene draws is its model, `for h in walk`: each row
+says `key` (the letters still to type, shortened as they are typed), `x` and `y`
+(the middle of where it put the label, already kept clear of the other labels
+and of the zone it names), `target` (the zone's name), `lit` (1 while the row's
+chord still starts with what has been typed) and the zone's own box, `zx`, `zy`,
+`w` and `h`, so a thin line can go back from the label to what it marks.
+`walk.count` says how many there are. It costs two facts per row, `max: 64` of
+them unless said otherwise.
+
+**Chords grow together.** One letter each while the zones fit in `keys:`, then
+two, then three, and never a mix of lengths: a half-typed prefix has to light a
+whole family, and `aa` is never a chord —a held key would fire it—. Zones are
+offered in reading order, so the first letters are the ones a person sees first.
+
+**What it will not offer.** A zone the scene clips away —a page scrolled takes a
+whole section out of its `clip`—, one that is not active, and the ones named in
+`except:`. Neither does it offer what is not in its group.
+
+```plm
+scene Walk {
+    text picked = ""
+    box card { from: 40, 40; size: 260, 140; corner: 14; color: #1b1b1f }
+    zone box save { from: 60, 60; size: 96, 36; corner: 10; cursor: pointer; label: "Save" }
+    zone box close { from: 60, 110; size: 96, 36; corner: 10; cursor: pointer; label: "Close" }
+    on press save { picked = "save" }
+    on press close { picked = "close" }
+    on press card { emit walk }
+
+    // The zones above, by their letters: a click on the card starts it (a key
+    // bind would `emit walk` too), Escape ends it.
+    hints walk { keys: "asdfgh"; wait: 900ms }
+    for h in walk {
+        box { from: h.x - 11, h.y - 8; size: 22, 16; corner: 8; color: #9ed6bd }
+        text "{upper(h.key)}" { at: h.x, h.y; anchor: center; size: 10; color: #10161a }
+    }
+}
+```
+
+
 ## 14. Movement that carries itself
 
 | | |
@@ -2221,6 +2273,7 @@ properties.text: at anchor width size weight color opacity lines align line_heig
 properties.image: at size opacity tint cell fit show grow place
 properties.window: at size ask opacity show maximized
 properties.terminal: at size family font_size line_height colors cursor selection command folder env run opacity show label agent place grow
+properties.hints: keys roles except wait max
 properties.figure: at size scale rotate pivot color opacity blend stroke show grow place
 properties.shader: at size corner opacity show values colors grow place
 properties.particles: at area count life speed direction spread gravity drag size colors opacity shape emit burst show

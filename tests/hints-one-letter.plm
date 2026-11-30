@@ -1,0 +1,6 @@
+// expect: error «needs at least two different letters»
+scene Walk {
+    surface { size: 200, 100 }
+    zone box save { from: 0, 0; size: 80, 40 }
+    hints walk { keys: "a" }
+}
