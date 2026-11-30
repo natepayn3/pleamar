@@ -1,0 +1,8 @@
+// expect: error «`except: latr` names no zone of the group»
+// `except:` with a name no zone of the group has (a slip for `later`): it left out nothing.
+scene S {
+    surface { size: 200, 100 }
+    zone box later { from: 10, 10; size: 50, 30 }
+    on press later { }
+    hints walk { keys: "as"; except: latr }
+}

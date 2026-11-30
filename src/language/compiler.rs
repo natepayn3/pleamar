@@ -445,6 +445,12 @@ struct Compiler<'a> {
     auto_window: Option<(FactId, FactId, Option<String>)>,
     /// How many groups we are inside: `hints` only exists within one, and walks it.
     group_depth: usize,
+    /// The names of the `hints` elements read so far: each is a model of its own, so a model
+    /// read after one with its name is an error, as is a second `hints` with it.
+    hint_names: HashSet<String>,
+    /// Where each `hints` was written (line, column), by its place in `e.hints`: an `except:`
+    /// naming no zone of its group is said there once the group is read.
+    hint_at: Vec<(usize, usize)>,
     /// Where each fact's type is in `e.types`, by its name: the first one, as a search
     /// from the start finds it. Brought up to date as it is asked (`e.types` only grows).
     /// Every bare name in a sum or a comparison asks whether it is an enum, and searching
@@ -704,6 +710,8 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
     let mut o = Compiler {
         e: Scene::default(),
         group_depth: 0,
+        hint_names: HashSet::default(),
+        hint_at: Vec::new(),
         generated: &generated,
         translations: Vec::new(), untranslated: Default::default(),
         props: HashMap::default(), facts: HashMap::default(), signals: HashMap::default(), texts: HashMap::default(), images: HashMap::default(), figures: HashMap::default(), shaders: HashMap::default(), models: HashMap::default(),
@@ -3138,6 +3146,21 @@ impl<'a> Compiler<'a> {
     fn hints(&mut self, n: &'a Node, c: &mut Cur<'a>) -> R<()> {
         let local = c.id("a name for the hints")?;
         let name = self.declare(&local);
+        // Its name is a model's (`walk.count`, `walk.0.key`): it cannot be one the scene already
+        // has, nor the monitors' own (#167, `screens.count`).
+        if local == "screens" {
+            return Err(CompileError::at(n.line, n.col, "`screens` is the monitors' own name (`screens.count` is how many show something), so a `hints` cannot be called that: its rows are a model of that name. Call it `walk` or `letters`"));
+        }
+        if self.hint_names.contains(&name) {
+            return Err(CompileError::at(n.line, n.col, format!("there is already a `hints` called '{local}': each one is a model of that name (`{local}.count`, `{local}.0.key`). Give this one another name")));
+        }
+        if self.e.models.iter().any(|m| m.name == name) {
+            return Err(CompileError::at(n.line, n.col, format!("there is already a model called '{local}', and a `hints` is a model of its name (`{local}.count`, `{local}.0.key`). Give one of them another name")));
+        }
+        if self.facts.contains_key(&name) || self.texts.contains_key(&name) || self.facts.contains_key(&format!("{name}.count")) {
+            return Err(CompileError::at(n.line, n.col, format!("there is already a fact or a text called '{local}' (or '{local}.count'), and a `hints` is a model of that name (`{local}.count`, `{local}.0.key`). Give one of them another name")));
+        }
+        self.hint_names.insert(name.clone());
         // Its rows hang from its name (`walk.count`, `walk.0.key`), so it is a
         // name with parts: without this, inside a copy per monitor the name is
         // aliased to `walk#screen0` and `walk.count` stops resolving.
@@ -3239,6 +3262,7 @@ impl<'a> Compiler<'a> {
         self.signals.insert(local, s);
         hint.signal = Some(s);
         self.e.hints.push(hint);
+        self.hint_at.push((n.line, n.col));
         Ok(())
     }
 
@@ -3286,9 +3310,27 @@ impl<'a> Compiler<'a> {
         }
         self.group_depth -= 1;
         let closed = self.e.instrs.len();
-        for h in &mut self.e.hints[first_hint..] {
+        for k in first_hint..self.e.hints.len() {
+            let h = &mut self.e.hints[k];
             if h.instrs.start == 0 && h.instrs.end == 0 {
                 h.instrs = opened..closed;
+                // `except:` names zones of the group: one that names none is a slip, and it
+                // would leave out nothing without a word. (A zone that paints nothing and ends
+                // the group is placed just past it: counted as the group's.)
+                let unknown: Vec<String> = h
+                    .except
+                    .iter()
+                    .filter(|e| {
+                        let named = |id: &str, at: usize| (opened..=closed).contains(&at) && id.split("#screen").next().unwrap_or(id) == e.as_str();
+                        // Zones still waiting to be made (`candidates`) count as the made ones.
+                        !self.e.zones.iter().any(|z| named(z.id, z.at)) && !self.candidates.iter().any(|z| named(&z.name, z.at))
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(e) = unknown.first() {
+                    let (l, c) = self.hint_at.get(k).copied().unwrap_or((0, 0));
+                    self.push_error(CompileError::at(l, c, format!("`except: {e}` names no zone of the group this `hints` walks: there is nothing called that to leave out")));
+                }
             }
         }
     }

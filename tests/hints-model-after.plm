@@ -1,0 +1,8 @@
+// expect: error «there is already a model called 'walk'»
+// A `hints`, then a model with its name (models are read before what is drawn: the same error).
+scene S {
+    surface { size: 200, 100 }
+    zone box b { from: 10, 10; size: 50, 30 }
+    hints walk { keys: "as" }
+    model walk max 4 { name: text }
+}

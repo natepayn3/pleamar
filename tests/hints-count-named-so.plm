@@ -1,0 +1,8 @@
+// expect: error «there is already a fact or a text called 'walk'»
+// A fact called as the `hints`' count.
+scene S {
+    surface { size: 200, 100 }
+    fact walk.count = 7
+    zone box b { from: 10, 10; size: 50, 30 }
+    hints walk { keys: "as" }
+}

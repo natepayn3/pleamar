@@ -1,0 +1,8 @@
+// expect: error «there is already a `hints` called 'walk'»
+// Two `hints` with one name in two groups: each is a model of that name.
+scene S {
+    surface { size: 200, 100 }
+    zone box b { from: 10, 10; size: 50, 30 }
+    hints walk { keys: "as" }
+    group { zone box c { from: 10, 50; size: 50, 30 }  hints walk { keys: "df" } }
+}

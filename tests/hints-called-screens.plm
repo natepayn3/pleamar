@@ -1,0 +1,7 @@
+// expect: error «a `hints` cannot be called that»
+// #167's lesson: `screens` is the monitors' own name, and a `hints` is a model of its name.
+scene S {
+    surface { size: 200, 100; screens: each }
+    zone box b { from: 10, 10; size: 50, 30 }
+    hints screens { keys: "as" }
+}
