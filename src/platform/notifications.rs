@@ -7,11 +7,13 @@
 //!
 //! On Windows it will be `UserNotificationListener`; macOS does not let you read other apps' ones.
 //!
-//! `{ { id, app, title, body, icon, image, urgency, time, actions = { { key, label }, … } }, … }`,
+//! `{ { id, app, title, body, icon, image, urgency, time, desktop, actions = { { key, label }, … } }, … }`,
 //! newest first. `urgency`: 0 low, 1 normal, 2 critical. `icon` is the
 //! application's; `image` is the picture the notification brings —the sender's
 //! photo, a screenshot—, a file even when it arrives as pixels. `time` is when
-//! it arrived, in seconds since 1970.
+//! it arrived, in seconds since 1970. `desktop` is the `desktop-entry` hint, the
+//! name of the application's `.desktop` file without it (`com.mitchellh.ghostty`),
+//! `""` if it gave none: GLib's applications send it and leave `app` empty.
 //!
 //! `notification_history` is the same shape: the ones that went away on their
 //! own, unseen, newest first, the last 50. Not the ones someone closed or
@@ -38,6 +40,7 @@ struct Notification {
     image: String,
     urgency: u8,
     time: u64,
+    desktop: String,
     actions: Vec<(String, String)>,
     expires: Option<Instant>,
 }
@@ -123,6 +126,7 @@ impl Hub {
             ("image".into(), text(&a.image)),
             ("urgency".into(), SysValue::Num(a.urgency as f64)),
             ("time".into(), SysValue::Num(a.time as f64)),
+            ("desktop".into(), text(&a.desktop)),
             ("actions".into(), SysValue::List(a.actions.iter().map(|(k, l)| SysValue::Map(vec![("key".into(), text(k)), ("label".into(), text(l))])).collect())),
         ])).collect())
     }
@@ -225,6 +229,7 @@ impl Server {
             image: image.trim_start_matches("file://").to_owned(),
             urgency,
             time,
+            desktop: hint("desktop-entry").map(|d| d.trim_end_matches(".desktop").to_owned()).unwrap_or_default(),
             // They come in pairs: key, label.
             actions: actions.chunks(2).filter(|p| p.len() == 2).map(|p| (p[0].clone(), p[1].clone())).collect(),
             expires,
