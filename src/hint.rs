@@ -220,6 +220,12 @@ impl Walking {
         self.until.is_some_and(|u| Instant::now() >= u)
     }
 
+    /// When a half-typed chord is to be forgotten, if one is: the render has to wake up then,
+    /// or a scene that does not move kept it until something else woke it.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.hint.and(self.until)
+    }
+
     /// Forgets a half-typed chord, and nothing else: the badges stay.
     pub fn forget_prefix(&mut self) {
         self.typed.clear();
@@ -628,6 +634,25 @@ mod tests {
         let mut w = on();
         w.stop();
         assert!(!w.give_back());
+    }
+
+    #[test]
+    fn a_half_typed_chord_says_when_it_is_forgotten() {
+        let scene = Scene::default();
+        let none = crate::scene::Mods::default();
+        let wait = std::time::Duration::from_millis(900);
+        let mut w = Walking { hint: Some(0), zones: vec![0, 1], chords: vec!["as".into(), "ad".into()], ids: vec!["x", "y"], wait, ..Walking::default() };
+        assert_eq!(w.deadline(), None, "nothing typed, nothing to forget");
+        let before = Instant::now();
+        assert!(matches!(w.answer(&scene, "a", Some("a"), none), Answer::Taken));
+        let d = w.deadline().expect("a first letter waits for the second");
+        assert!(d >= before + wait && d <= Instant::now() + wait);
+        w.forget_prefix();
+        assert_eq!(w.deadline(), None);
+        // A walking that ended has nothing to forget.
+        assert!(matches!(w.answer(&scene, "a", Some("a"), none), Answer::Taken));
+        w.stop();
+        assert_eq!(w.deadline(), None);
     }
 
     #[test]

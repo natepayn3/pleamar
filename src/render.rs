@@ -2942,11 +2942,15 @@ pub fn run(
         let mut ripple_target = None;
         let mut keyboard_changed = false;
         let mut appointments: Vec<Instant> = Vec::new();
-        // The walking's own moment: the keyboard away from it long enough to end it.
+        // The walking's own moments: the keyboard away from it long enough to end it, and a
+        // half-typed chord to be forgotten.
         if walking.on()
             && let Some(t) = hint_keys_gone
         {
             appointments.push(t + Duration::from_millis(300));
+        }
+        if let Some(t) = walking.deadline() {
+            appointments.push(t);
         }
 
         // The copies of a `screens: each` surface for monitors that are not
