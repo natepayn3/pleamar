@@ -1896,6 +1896,9 @@ pub struct Zone {
     /// first where this zone is; elsewhere, and on the bare desktop, it is the
     /// zone's. Anywhere else it is a zone like any other.
     pub yields: Option<Expr>,
+    /// Where it was written: the file's number times a million plus the line (0: not known).
+    /// `Scene::source` says it as `file:line`, for an agent that points at something.
+    pub line: usize,
 }
 
 /// Which window a zone is the handle of, and by which edges (none: it
@@ -2091,6 +2094,14 @@ impl Scene {
             })
             .collect();
         Some(ZArrangement { order: order.into(), zone_rank: std::sync::Arc::new(zone_rank) })
+    }
+}
+
+impl Scene {
+    /// `chat/ask.plm:42`: where a zone was written, if that is known.
+    pub fn source(&self, zone: &Zone) -> Option<String> {
+        let file = self.sources.get(zone.line / 1_000_000)?;
+        (zone.line % 1_000_000 > 0).then(|| format!("{file}:{}", zone.line % 1_000_000))
     }
 }
 
@@ -2554,6 +2565,9 @@ pub struct Scene {
     /// property it keeps inside, `·scroll3`): for whoever asks by name (`--record`).
     pub prop_aliases: Vec<(&'static str, PropId)>,
     pub zones: Vec<Zone>,
+    /// The files it was written in, by their number, as paths from the scene's folder: what
+    /// a zone's `line` points into.
+    pub sources: Vec<String>,
     /// The groups with `z:`, drawn over or under their siblings by it.
     pub zblocks: Vec<ZBlock>,
     /// `hit.hover` and `hit.pressed`: springs the render moves by itself, from
@@ -2871,7 +2885,7 @@ impl Scene {
         self.zone_under(id, shape, active, vec![])
     }
     pub fn zone_under(&mut self, id: &'static str, shape: Shape, active: impl Into<Expr>, under: Vec<Transform>) -> ZoneId {
-        self.zones.push(Zone { id, shape, active: active.into(), cursor: Cursor::Normal, cursor_when: None, under, at: self.instrs.len(), zblock: None, carries: None, carry_icon: None, label: None, reach: Reach::Any, scrolls: None, within: None, told: None, handle: None, yields: None });
+        self.zones.push(Zone { id, shape, active: active.into(), cursor: Cursor::Normal, cursor_when: None, under, at: self.instrs.len(), zblock: None, carries: None, carry_icon: None, label: None, reach: Reach::Any, scrolls: None, within: None, told: None, handle: None, yields: None, line: 0 });
         ZoneId(last_id(self.zones.len()))
     }
     /// Claims go from more to less priority; the last one should be

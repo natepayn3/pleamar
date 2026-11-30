@@ -670,7 +670,16 @@ fn read_with_symbols(path: &str, unsaved: Vec<(PathBuf, String)>, wanted: bool) 
         f.0 = PathBuf::from(path);
     }
     let r = match compiled {
-        Ok(e) => Ok((e, l.files.into_iter().map(|(r, _)| r).collect())),
+        Ok(mut e) => {
+            // Each file as a path from the scene's folder, for where a zone was written.
+            let home = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_owned);
+            let home = std::fs::canonicalize(&home).unwrap_or(home);
+            e.sources = l.files.iter().map(|(r, _)| {
+                let whole = std::fs::canonicalize(r).unwrap_or_else(|_| r.clone());
+                whole.strip_prefix(&home).map(Path::to_owned).unwrap_or(whole).display().to_string().replace('\\', "/")
+            }).collect();
+            Ok((e, l.files.into_iter().map(|(r, _)| r).collect()))
+        }
         Err(errors) => Err((errors, l.files)),
     };
     (r, symbols)

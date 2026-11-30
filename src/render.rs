@@ -5034,6 +5034,10 @@ pub fn run(
         if crate::layout::on() {
             draw.collect_texts = true;
         }
+        // `--film … --describe FILE`: what each frame holds, the last one kept.
+        if crate::platform::film::on() && crate::agent::describing_to().is_some() {
+            draw.collect_texts = true;
+        }
         let term_versions = crate::terminal::versions(&draw.terminals);
         let same_scene = !draw.timed
             && !draw.particles_alive
@@ -5118,6 +5122,9 @@ pub fn run(
                     person: false,
                 };
                 let parts = crate::agent::describe(&scene, c, &texts, &sight);
+                if let Some(to) = crate::agent::describing_to().filter(|_| crate::platform::film::on()) {
+                    let _ = std::fs::write(to, crate::agent::to_json(&parts));
+                }
                 if check_shortcuts {
                     let alone = crate::agent::Sight { zones: None, index: None, shown: sight.shown.clone(), ..sight };
                     let (a, b) = (crate::agent::to_json(&crate::agent::describe(&scene, c, &texts, &alone)), crate::agent::to_json(&parts));

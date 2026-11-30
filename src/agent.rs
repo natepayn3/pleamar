@@ -99,6 +99,8 @@ pub struct Node {
     pub at: [f32; 4],
     /// The list it is inside, if any (an index into the nodes).
     pub inside: Option<usize>,
+    /// Where its zone was written, `chat/ask.plm:42`, when that is known.
+    pub source: Option<String>,
 }
 
 /// One surface or popup, with what it holds.
@@ -410,6 +412,7 @@ pub fn describe(scene: &Scene, c: Ctx, texts: &[String], sight: &Sight) -> Vec<P
                 secret: field.is_some_and(|f| f.2),
                 at: [zb[0] - b[0], zb[1] - b[1], zb[2] - zb[0], zb[3] - zb[1]],
                 inside: None,
+                source: scene.source(z),
             });
         }
         // And the words that are no zone's: a title, a status line. Read, not touched.
@@ -430,6 +433,7 @@ pub fn describe(scene: &Scene, c: Ctx, texts: &[String], sight: &Sight) -> Vec<P
                 secret: false,
                 at: [t.bounds[0] - b[0], t.bounds[1] - b[1], t.bounds[2] - t.bounds[0], t.bounds[3] - t.bounds[1]],
                 inside: None,
+                source: None,
             });
         }
         // As written: a status line under the button that changes it.
@@ -1287,6 +1291,19 @@ pub fn to_text(parts: &[Part]) -> String {
 }
 
 /// As JSON, for a program.
+static DESCRIBE_TO: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// `--describe FILE`: with `--film`, what the last frame filmed holds (`describe json`) is
+/// written there, so a still can be pointed at afterwards: what is under a point, and where
+/// it was written.
+pub fn describe_to(path: std::path::PathBuf) {
+    let _ = DESCRIBE_TO.set(path);
+}
+
+pub fn describing_to() -> Option<&'static std::path::Path> {
+    DESCRIBE_TO.get().map(|p| p.as_path())
+}
+
 pub fn to_json(parts: &[Part]) -> String {
     fn node(nodes: &[Node], i: usize) -> serde_json::Value {
         let n = &nodes[i];
@@ -1315,6 +1332,9 @@ pub fn to_json(parts: &[Part]) -> String {
         }
         if let Some(b) = n.selected {
             v["selected"] = b.into();
+        }
+        if let Some(at) = &n.source {
+            v["at"] = at.clone().into();
         }
         let inner: Vec<serde_json::Value> = (0..nodes.len()).filter(|j| nodes[*j].inside == Some(i)).map(|j| node(nodes, j)).collect();
         if !inner.is_empty() {

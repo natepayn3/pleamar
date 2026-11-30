@@ -242,6 +242,8 @@ thread_local! {
 /// with `zone` or if it carries `active`.
 struct Candidate {
     name: String,
+    /// Where it was written (file × PER_FILE + line): said to an agent that points at it.
+    line: usize,
     /// Where it was declared among the instructions, and in which group with `z:`.
     at: usize,
     zblock: Option<u32>,
@@ -3114,7 +3116,7 @@ impl<'a> Compiler<'a> {
         // which it is painted. Whether it is or not is decided at the end: see `materialize_zones`.
         if let Some(name) = &name {
             let name = &self.declare_zone(name);
-            self.candidates.push(Candidate { name: name.clone(), at: self.e.instrs.len(), zblock: self.zblock, shape: shape.clone(), active, visible: None, under: self.under.clone(), forced: carries.is_some() || handle.is_some(), cursor, cursor_when, carries, carry_icon, label, reach, within: None, told, handle, yields });
+            self.candidates.push(Candidate { line: n.line, name: name.clone(), at: self.e.instrs.len(), zblock: self.zblock, shape: shape.clone(), active, visible: None, under: self.under.clone(), forced: carries.is_some() || handle.is_some(), cursor, cursor_when, carries, carry_icon, label, reach, within: None, told, handle, yields });
         }
         Ok(ParsedShape { shape, color, opacity, blend, size: extent, glass_spec })
     }
@@ -5433,7 +5435,7 @@ impl<'a> Compiler<'a> {
         // Its zone: pressing it focuses it, and over it the cursor is the typing one.
         // It is named like the text: `on drop query`, `on enter query`.
         let zone = self.declare_zone(&local);
-        self.candidates.push(Candidate {
+        self.candidates.push(Candidate { line: n.line,
             name: zone.clone(),
             at: self.e.instrs.len(),
             zblock: self.zblock,
@@ -8214,7 +8216,7 @@ impl<'a> Compiler<'a> {
                 under.push(t.clone());
             }
             let bounds = Shape::Rect { center: (size.0.clone() * 0.5, size.1.clone() * 0.5), half_size: (size.0.clone() * 0.5, size.1.clone() * 0.5), radius: zone_corner };
-            self.candidates.insert(base_candidates, Candidate { name: name.clone(), at: instr_base, zblock: self.zblock, shape: bounds, active: None, visible: None, under, forced: scroller.is_some(), cursor: stack_cursor, cursor_when: stack_cursor_when, carries: None, carry_icon: None, label: None, reach: Reach::Any, within: None, told: None, handle: None, yields: None });
+            self.candidates.insert(base_candidates, Candidate { line: n.line, name: name.clone(), at: instr_base, zblock: self.zblock, shape: bounds, active: None, visible: None, under, forced: scroller.is_some(), cursor: stack_cursor, cursor_when: stack_cursor_when, carries: None, carry_icon: None, label: None, reach: Reach::Any, within: None, told: None, handle: None, yields: None });
             // A hidden stack does not catch the mouse: neither its children nor IT, which with
             // `view:` has a zone of its own —the one for the wheel and dragging— the
             // size of its window. Hidden and in front, that zone
@@ -9085,7 +9087,7 @@ impl<'a> Compiler<'a> {
         };
         // Its zone: pressing it gives it the keys; over it the cursor is the typing one.
         let zone = self.declare_zone(&local);
-        self.candidates.push(Candidate {
+        self.candidates.push(Candidate { line: n.line,
             name: zone.clone(),
             at: self.e.instrs.len(),
             zblock: self.zblock,
@@ -9144,7 +9146,7 @@ impl<'a> Compiler<'a> {
             return Ok(());
         }
         let zone = self.declare_zone(&local);
-        self.candidates.push(Candidate {
+        self.candidates.push(Candidate { line: n.line,
             name: zone,
             at: self.e.instrs.len(),
             zblock: self.zblock,
@@ -9493,6 +9495,7 @@ impl<'a> Compiler<'a> {
                 self.e.zones[z.0 as usize].told = k.told;
                 self.e.zones[z.0 as usize].handle = k.handle;
                 self.e.zones[z.0 as usize].yields = k.yields;
+                self.e.zones[z.0 as usize].line = k.line;
                 self.zones.insert(k.name, z);
             }
         }

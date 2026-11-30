@@ -162,6 +162,8 @@ const HELP: &str = "pleamar [options]
                       (.mp4 .webm .mkv .mov .gif, with ffmpeg); the keys pressed, the clicks and the
                       pointer are drawn on it. As long as --seconds says, or the script plus a second
   --fps N             frames per second of a film (60)
+  --describe FILE     with --film: what the last frame holds, as `describe json` (each zone with
+                      `at`, the file:line it was written in), written to FILE: a still to point at
   --no-permissions    the scene's logic has none, whatever it declares (no run, spawn or service:
                       no network either), and its terminals start nothing: to look at a scene
                       nobody approved yet
@@ -342,6 +344,7 @@ fn args(given: Vec<String>) -> Args {
             "--reduced-motion" => a.reduced = true,
             "--no-vsync" => a.no_vsync = true,
             "--film" => a.film = Some(value()),
+            "--describe" => crate::agent::describe_to(std::path::PathBuf::from(value())),
             "--layout" => {
                 a.scene = value();
                 a.layout = true;
