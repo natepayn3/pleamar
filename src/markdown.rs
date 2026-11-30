@@ -69,6 +69,141 @@ pub fn plain_with_links(source: &str) -> (String, Vec<(u32, u32, u8)>, Vec<(u32,
 /// empty lines that room is, and where the picture is.
 pub type Picture = (u32, u32, String);
 
+/// What stands for a picture among the words in the plain text: one letter of
+/// a private plane no font draws, laid out in pleamar's own font of empty boxes
+/// (`crate::text::PICTURE_FAMILY`), as wide as the picture. It is not a space:
+/// the picture goes with the word it touches, and a line breaks before it or
+/// after it as it would before or after a letter.
+pub const PICTURE: char = '\u{10FFFD}';
+
+/// A picture among the words (`![@](faces/ana.png){rows=24 fps=12}`): a box the
+/// size of a letter on its line, wrapping with them, drawn from a picture or from
+/// a sheet of frames that plays by the clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlinePicture {
+    /// The byte of the plain text where its `PICTURE` is.
+    pub at: u32,
+    /// Its words: what is copied and what an agent is told in its place.
+    pub alt: String,
+    /// Where it is: an absolute path, one from the scene's folder, an icon's name, `data:name`.
+    pub src: String,
+    /// A sheet of frames: how many across and down, how many of its cells play, and how fast.
+    pub columns: u32,
+    pub rows: u32,
+    pub frames: u32,
+    pub fps: f32,
+    /// How tall and how wide its box is, in ems of the text's size.
+    pub size: f32,
+    pub width: f32,
+}
+
+impl InlinePicture {
+    /// The cell it shows at `clock` seconds (`still`: the first), and when the next one comes.
+    pub fn cell(&self, clock: f32, still: bool) -> (u32, Option<f32>) {
+        if still || self.frames <= 1 || self.fps <= 0.0 {
+            return (0, None);
+        }
+        let k = (clock * self.fps).floor();
+        ((k as i64).rem_euclid(self.frames as i64) as u32, Some((k + 1.0) / self.fps))
+    }
+}
+
+/// `{rows=24 fps=12 size=1.3}` after a picture: what it says. Words it does not
+/// know, and numbers that are not above 0, are left alone.
+fn picture_options(inside: &str, at: u32, alt: &str, src: &str) -> InlinePicture {
+    let mut p = InlinePicture { at, alt: alt.to_owned(), src: src.trim().to_owned(), columns: 1, rows: 1, frames: 0, fps: 10.0, size: 1.25, width: 0.0 };
+    let mut rows_said = false;
+    for word in inside.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let Some((key, value)) = word.split_once(['=', ':']) else { continue };
+        let Ok(v) = value.trim().parse::<f32>() else { continue };
+        if !v.is_finite() || v <= 0.0 {
+            continue;
+        }
+        match key.trim() {
+            "columns" => p.columns = (v as u32).clamp(1, 1024),
+            "rows" => {
+                p.rows = (v as u32).clamp(1, 1024);
+                rows_said = true;
+            }
+            "frames" => p.frames = (v as u32).clamp(1, 1 << 20),
+            "fps" => p.fps = v.min(120.0),
+            "size" => p.size = v.clamp(0.25, 8.0),
+            "width" => p.width = v.clamp(0.25, 32.0),
+            _ => {}
+        }
+    }
+    // `frames=24` alone: a strip, its frames one under another.
+    if p.frames > 0 && !rows_said && p.columns == 1 {
+        p.rows = p.frames.min(1024);
+    }
+    let cells = p.columns * p.rows;
+    p.frames = if p.frames == 0 { cells } else { p.frames.min(cells) };
+    if p.width == 0.0 {
+        p.width = p.size;
+    }
+    p
+}
+
+/// Where a picture among the words ends: `![alt](where){…}` from `i`, the byte
+/// of its `!` — its alt, where it is, what its braces say, and the byte after it.
+fn inline_picture_at(line: &str, i: usize) -> Option<(&str, &str, &str, usize)> {
+    let rest = line.get(i..)?.strip_prefix("![")?;
+    let m = rest.find("](")?;
+    let after = &rest[m + 2..];
+    let e = after.find(')')?;
+    let braces = after[e + 1..].strip_prefix('{')?;
+    let close = braces.find('}')?;
+    let end = i + 2 + m + 2 + e + 1 + 1 + close + 1;
+    Some((&rest[..m], &after[..e], &braces[..close], end))
+}
+
+/// The pictures among the words of a text that is not markdown: each
+/// `![alt](where){…}` turned into a `PICTURE`. None when it has none (most texts:
+/// a look for `](` first).
+pub fn plain_pictures(text: &str) -> Option<(String, Vec<InlinePicture>)> {
+    if !text.contains("](") || !text.contains("![") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(k) = text[at..].find("![") {
+        let i = at + k;
+        match inline_picture_at(text, i) {
+            Some((alt, src, opts, end)) => {
+                out.push_str(&text[at..i]);
+                found.push(picture_options(opts, out.len() as u32, alt, src));
+                out.push(PICTURE);
+                at = end;
+            }
+            None => {
+                out.push_str(&text[at..i + 2]);
+                at = i + 2;
+            }
+        }
+    }
+    out.push_str(&text[at..]);
+    (!found.is_empty()).then_some((out, found))
+}
+
+/// A text as it is copied or told: each `PICTURE` its words.
+pub fn with_alts(text: &str, from: usize, pictures: &[InlinePicture]) -> String {
+    if !text.contains(PICTURE) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (k, c) in text.char_indices() {
+        if c == PICTURE {
+            if let Some(p) = pictures.iter().find(|p| p.at as usize == from + k) {
+                out.push_str(&p.alt);
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A fenced block shown as a block (`code_block:` on the text): where its head
 /// starts, where its «Copy» is, where it ends, its code as written, and how
 /// many figures its line numbers take.
@@ -90,6 +225,7 @@ thread_local! {
     /// How many lines a picture takes while a text is read (0: pictures are their words).
     static PICTURE_LINES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PICTURES: std::cell::RefCell<Vec<Picture>> = const { std::cell::RefCell::new(Vec::new()) };
+    static INLINE: std::cell::RefCell<Vec<InlinePicture>> = const { std::cell::RefCell::new(Vec::new()) };
     static BLOCKS: std::cell::RefCell<Vec<Block>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -112,6 +248,8 @@ pub struct Read {
     pub code: Vec<CodeBlock>,
     /// The points of its lists and its tables, for the layout to place.
     pub blocks: Vec<Block>,
+    /// Its pictures among the words (`![alt](where){…}`), each a `PICTURE` in `text`.
+    pub inline: Vec<InlinePicture>,
 }
 
 /// How a text with `markdown:` asks to be read.
@@ -134,11 +272,12 @@ pub fn read(source: &str, o: Options) -> Read {
     LIST_INDENT.with(|b| b.set(o.list_indent));
     CODE_BLOCKS.with(|c| c.borrow_mut().clear());
     BLOCKS.with(|c| c.borrow_mut().clear());
+    INLINE.with(|c| c.borrow_mut().clear());
     let (text, marks, links, pictures) = plain_with_pictures_inner(source, o.picture_lines);
     BOXED.with(|b| b.set(false));
     SHORT_BLANKS.with(|b| b.set(false));
     LIST_INDENT.with(|b| b.set(0));
-    Read { text, marks, links, pictures, code: CODE_BLOCKS.with(|c| std::mem::take(&mut *c.borrow_mut())), blocks: BLOCKS.with(|c| std::mem::take(&mut *c.borrow_mut())) }
+    Read { text, marks, links, pictures, code: CODE_BLOCKS.with(|c| std::mem::take(&mut *c.borrow_mut())), blocks: BLOCKS.with(|c| std::mem::take(&mut *c.borrow_mut())), inline: INLINE.with(|c| std::mem::take(&mut *c.borrow_mut())) }
 }
 
 fn plain_with_pictures_inner(source: &str, lines: u32) -> (String, Vec<(u32, u32, u8)>, Vec<(u32, u32, String)>, Vec<Picture>) {
@@ -412,6 +551,13 @@ fn inline(line: &str, base: u8, out: &mut String, looks: &mut Vec<u8>) {
                 }
                 k += 2;
             }
+            // `![what it shows](picture){…}`: the picture among the words, a letter's size.
+            '!' if at(k + 1) == Some('[') && inline_picture_at(line, i).is_some() => {
+                let (alt, src, opts, end) = inline_picture_at(line, i).unwrap();
+                INLINE.with(|p| p.borrow_mut().push(picture_options(opts, out.len() as u32, alt, src)));
+                push(out, looks, PICTURE.encode_utf8(&mut buf), look);
+                k = chars.partition_point(|(j, _)| *j < end);
+            }
             // `![what it shows](picture)`: its words, as a link's are, but not a link.
             '!' if at(k + 1) == Some('[') && line[i..].find("](").is_some_and(|m| line[i + m..].contains(')')) => {
                 let m = line[i..].find("](").unwrap();
@@ -446,8 +592,10 @@ fn inline(line: &str, base: u8, out: &mut String, looks: &mut Vec<u8>) {
                 k += 1;
             }
             '[' => {
-                // `[what is read](where it goes)`: what is read.
-                let link = line[i..].find("](").and_then(|m| line[i + m..].find(')').map(|e| (m, e)));
+                // `[what is read](where it goes)`: what is read. Its words may start with a picture
+                // among them (`[![@](face.png){}Ana](@Ana)`), whose own `](` is not the link's.
+                let skip = inline_picture_at(line, i + 1).map_or(0, |p| p.3 - i);
+                let link = line[i + skip..].find("](").map(|m| m + skip).and_then(|m| line[i + m..].find(')').map(|e| (m, e)));
                 match link {
                     Some((m, e)) if m > 1 => {
                         let from = out.len() as u32;
@@ -671,6 +819,54 @@ mod tests {
     #[test]
     fn marks_added_to_markdowns_meet() {
         assert_eq!(merged(10, &[(0, 4, BOLD)], &[(2, 6, ITALIC)]), vec![(0, 2, BOLD), (2, 4, BOLD | ITALIC), (4, 6, ITALIC)]);
+    }
+
+    #[test]
+    fn a_picture_among_the_words_is_one_letter_of_the_text() {
+        let r = read("ask **![@](faces/ana.png){rows=24 fps=12}Ana** and [![@](/x/bo.png){}Bo](@Bo), not ![a cat](cat.png)", Options::default());
+        let p = PICTURE.to_string();
+        assert_eq!(r.text, format!("ask {p}Ana and {p}Bo, not a cat"));
+        assert_eq!(r.inline.len(), 2);
+        let (a, b) = (&r.inline[0], &r.inline[1]);
+        assert_eq!((a.at as usize, a.alt.as_str(), a.src.as_str(), a.columns, a.rows, a.frames, a.fps), (4, "@", "faces/ana.png", 1, 24, 24, 12.0));
+        assert_eq!(&r.text[a.at as usize..a.at as usize + PICTURE.len_utf8()], p);
+        assert_eq!((b.src.as_str(), b.frames, b.size, b.width), ("/x/bo.png", 1, 1.25, 1.25));
+        assert_eq!(&r.text[b.at as usize..b.at as usize + PICTURE.len_utf8()], p);
+        // Bold goes on around it; a link that starts with it is a link, it included.
+        let of = |what: &str| r.marks.iter().find(|m| &r.text[m.0 as usize..m.1 as usize] == what).map(|m| m.2);
+        assert_eq!(of(&format!("{p}Ana")), Some(BOLD));
+        assert_eq!(r.links.iter().map(|l| (&r.text[l.0 as usize..l.1 as usize], l.2.as_str())).collect::<Vec<_>>(), vec![(format!("{p}Bo").as_str(), "@Bo")]);
+        // Copied, each picture is its words.
+        assert_eq!(with_alts(&r.text, 0, &r.inline), "ask @Ana and @Bo, not a cat");
+        assert_eq!(with_alts(&r.text[4..], 4, &r.inline), "@Ana and @Bo, not a cat");
+    }
+
+    #[test]
+    fn what_a_pictures_braces_say() {
+        let p = picture_options("columns=6, rows=4 frames=20 fps=8 size=1.5 width=3 nonsense=2 fps=-1", 0, "", " a.png ");
+        assert_eq!((p.src.as_str(), p.columns, p.rows, p.frames, p.fps, p.size, p.width), ("a.png", 6, 4, 20, 8.0, 1.5, 3.0));
+        // More frames than cells: the cells.
+        assert_eq!(picture_options("columns=2 rows=2 frames=9", 0, "", "").frames, 4);
+        // A sheet's cells, each in turn, and when the next comes; still, the first.
+        let s = picture_options("frames=4 fps=10", 0, "", "");
+        assert_eq!((s.rows, s.frames), (4, 4));
+        assert_eq!(s.cell(0.25, false).0, 2);
+        assert!((s.cell(0.25, false).1.unwrap() - 0.3).abs() < 1e-4);
+        assert_eq!(s.cell(0.55, false).0, 1);
+        assert_eq!(s.cell(0.55, true), (0, None));
+        assert_eq!(picture_options("", 0, "", "").cell(3.0, false), (0, None));
+    }
+
+    #[test]
+    fn a_plain_text_has_its_pictures_too() {
+        let (text, pics) = plain_pictures("hi ![@](a.png){} there ![x](b.png) [y](z)").unwrap();
+        assert_eq!(text, format!("hi {PICTURE} there ![x](b.png) [y](z)"));
+        assert_eq!((pics.len(), pics[0].at, pics[0].src.as_str()), (1, 3, "a.png"));
+        assert!(plain_pictures("no pictures ![x](y) here").is_none());
+        assert!(plain_pictures("nothing at all").is_none());
+        // Alone on its line with `images:`, braces still make it one among the words.
+        let r = read("![@](a.png){}", Options { picture_lines: 3, ..Default::default() });
+        assert_eq!((r.text.as_str(), r.pictures.len(), r.inline.len()), (PICTURE.to_string().as_str(), 0, 1));
     }
 
     #[test]

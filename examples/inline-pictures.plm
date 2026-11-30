@@ -1,0 +1,30 @@
+// Pictures among the words: `![alt](where){…}` in a text is a picture the size
+// of a letter on its line. It wraps with the word it touches, sits in bold and
+// in links without becoming them, is selected with the words and copied as its
+// alt (the words between `[` and `]`).
+//
+// From a still, or from a sheet of frames that plays by the clock: here a strip
+// of twelve frames one under another (`{frames=12 fps=10}`), as a film is kept.
+// With reduced motion it stays on its first frame; out of sight, it does not
+// wake the render.
+
+language 0.12
+
+scene InlinePictures {
+    surface { size: 640, 330; kind: window; title: "Pictures among the words" }
+
+    text said = "**[![@](pieces/blob-strip.png){frames=12 fps=10}Ana](@Ana)** asked [![@](pieces/blob-strip.png){frames=12 fps=8 size=1.4}Bo](@Bo) to look at the **whale ![a whale](pieces/whale.svg){size=1.1 width=1.6} in bold**, and Bo said it moves: ![@](pieces/blob-strip.png){frames=12 fps=10}![@](pieces/blob-strip.png){frames=12 fps=14}![@](pieces/blob-strip.png){frames=12 fps=6} — see `![not a picture](in code){}` and *italic ![@](pieces/blob-strip.png){frames=12} too*."
+    text plain = "Plain text too: ![@](pieces/blob-strip.png){frames=12 fps=10} Ana, size 2 ![@](pieces/blob-strip.png){frames=12 fps=10 size=2} and none ![x](not-there.png){} after."
+
+    // Light
+    box { from: 0, 0; size: 320, 330; color: #f6f4ef }
+    text "light" { at: 16, 12; size: 11; color: #8a8478 }
+    text said { at: 16, 34; width: 288; size: 14; color: #23201b; markdown: true; link: #2f6fd0; code: #a0458b; selectable: true; selection: #cfe0f7 }
+    text plain { at: 16, 220; width: 288; size: 13; color: #23201b }
+
+    // Dark
+    box { from: 320, 0; size: 320, 330; color: #17191d }
+    text "dark" { at: 336, 12; size: 11; color: #7d838c }
+    text said { at: 336, 34; width: 288; size: 14; color: #e8e6e1; markdown: true; link: #7fb2ff; code: #e3a1d4; selectable: true; selection: #2b3d58 }
+    text plain { at: 336, 220; width: 288; size: 13; color: #e8e6e1 }
+}

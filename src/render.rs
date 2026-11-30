@@ -2484,7 +2484,7 @@ pub fn run(
                 if let Some(s) = selection.as_ref().filter(|s| s.anchor != s.cursor) {
                     if let Some(t) = draw.selectable.iter().find(|t| t.at == s.at) {
                         let (a, b) = s.bytes(&t.text);
-                        crate::platform::clipboard_write(&t.text[a..b]);
+                        crate::platform::clipboard_write(&t.copied(a, b));
                     }
                     continue;
                 }

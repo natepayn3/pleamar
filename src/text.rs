@@ -38,6 +38,21 @@ impl AtlasSlot {
     }
 }
 
+/// The family of pleamar's own font of empty boxes: one letter (`crate::markdown::PICTURE`),
+/// an em wide, which a picture among the words is laid out as (made as wide as the
+/// picture with spacing), so the shaper places it, wraps it and gives it a cursor as
+/// it does any letter. It draws nothing: the picture is drawn in its place.
+pub const PICTURE_FAMILY: &str = "Pleamar Inline Picture";
+const PICTURE_FONT: &[u8] = include_bytes!("inline-picture.ttf");
+
+/// Where a picture among the words was laid out: its byte in the text and its box
+/// (x, y, width, height), from the corner of the text, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedPicture {
+    pub at: u32,
+    pub rect: [f32; 4],
+}
+
 /// A glyph already placed, relative to the corner of its text and in logical pixels.
 #[derive(Clone, Copy)]
 pub struct PlacedGlyph {
@@ -61,6 +76,8 @@ pub struct Layout {
     pub lines: Vec<TextLine>,
     /// Its markdown tables, where they are, for their lines to be drawn.
     pub tables: Vec<TableBox>,
+    /// Its pictures among the words, where they go (`crate::markdown::InlinePicture`).
+    pub pictures: Vec<PlacedPicture>,
 }
 
 /// Where a markdown table was laid out: the x of its left edge, of each line
@@ -212,13 +229,16 @@ pub struct LayoutKey {
     marks: Vec<(u32, u32, u8)>,
     /// The points of its lists and its tables, placed by the layout itself.
     blocks: Vec<crate::markdown::Block>,
+    /// Its pictures among the words: the byte of each, and how tall and wide its
+    /// box is in ems (an f32's bits).
+    pictures: Vec<(u32, u32, u32)>,
 }
 
 impl LayoutKey {
     pub fn new(text: &str, e: &Style, width: Option<f32>) -> LayoutKey {
         LayoutKey {
             text: text.to_owned(), family: e.family, px: e.px.to_bits(), weight: e.weight, line_height: e.line_height.to_bits(),
-            width: width.map(|a| a.round().max(1.0) as u32), align: e.align, max_lines: e.max_lines, tight: e.tight, paragraph: None, marks: Vec::new(), blocks: Vec::new(),
+            width: width.map(|a| a.round().max(1.0) as u32), align: e.align, max_lines: e.max_lines, tight: e.tight, paragraph: None, marks: Vec::new(), blocks: Vec::new(), pictures: Vec::new(),
         }
     }
 
@@ -265,6 +285,12 @@ impl LayoutKey {
     /// The same, with the points of its lists and its tables (`crate::markdown::Block`).
     pub fn blocked(mut self, blocks: Vec<crate::markdown::Block>) -> LayoutKey {
         self.blocks = blocks;
+        self
+    }
+
+    /// The same, with pictures among its words (`crate::markdown::InlinePicture`).
+    pub fn pictured(mut self, pictures: &[crate::markdown::InlinePicture]) -> LayoutKey {
+        self.pictures = pictures.iter().map(|p| (p.at, p.size.to_bits(), p.width.to_bits())).collect();
         self
     }
 
@@ -373,9 +399,10 @@ pub(crate) struct Typesetter {
 impl Typesetter {
     pub(crate) fn new() -> Self {
         let t0 = std::time::Instant::now();
-        let fonts = crate::fonts::font_system();
+        let mut fonts = crate::fonts::font_system();
+        fonts.db_mut().load_font_data(PICTURE_FONT.to_vec());
         let (_, parsed, cached) = crate::fonts::last_read();
-        println!("text   · {} system fonts in {} ms ({parsed} files read, {cached} from the cache)", fonts.db().len(), t0.elapsed().as_millis());
+        println!("text   · {} system fonts in {} ms ({parsed} files read, {cached} from the cache)", fonts.db().len() - 1, t0.elapsed().as_millis());
         Typesetter { fonts, swash: SwashCache::new(), scale_context: swash::scale::ScaleContext::new(), shelves: Shelves::new(), masks: Shelves::new(), glyphs: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), pending_fit: Vec::new(), pending_pictures: Vec::new(), last_picture: 0, scale: 1.0, exhausted: false, frames: HashMap::new(), fonts_read: HashSet::new() }
     }
 
@@ -397,10 +424,11 @@ impl Typesetter {
         // Not one font, neither the system's nor the scene's (a bare Windows under Wine has
         // none): cosmic-text cannot shape a letter and panics. The texts are left unwritten,
         // said once, and the rest of the scene goes on.
-        if self.fonts.db().is_empty() {
+        // (Its own font of empty boxes, for pictures among the words, writes no letter.)
+        if self.fonts.db().len() <= 1 {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| eprintln!("text   · there is no font here, neither the system's nor the scene's: the texts are not written"));
-            return Layout { glyphs: Vec::new(), size: (0.0, 0.0), cursors: Vec::new(), lines: Vec::new(), tables: Vec::new() };
+            return Layout { glyphs: Vec::new(), size: (0.0, 0.0), cursors: Vec::new(), lines: Vec::new(), tables: Vec::new(), pictures: Vec::new() };
         }
         let m = self.lay_out_once(c);
         // `lines: n` counts the whole text's lines. cosmic-text cuts each paragraph at n on
@@ -412,6 +440,7 @@ impl Typesetter {
         cut.text = format!("{}…", c.text[..end].trim_end());
         cut.marks.retain(|k| (k.0 as usize) < end);
         cut.blocks.retain(|b| (b.ends().1 as usize) <= end);
+        cut.pictures.retain(|p| (p.0 as usize) < end);
         for k in &mut cut.marks {
             k.1 = k.1.min(end as u32);
         }
@@ -421,6 +450,7 @@ impl Typesetter {
             let bottom = m.lines[n - 1].bottom;
             m.lines.truncate(n);
             m.glyphs.retain(|g| g.rect[1] + g.rect[3] * 0.5 < bottom);
+            m.pictures.retain(|p| p.rect[1] + p.rect[3] * 0.5 < bottom);
             m.size.1 = bottom;
         }
         m
@@ -452,7 +482,7 @@ impl Typesetter {
             TextAlign::Right => Align::Right,
         };
         let paragraph = c.paragraph.map(f32::from_bits);
-        if c.marks.is_empty() && paragraph.is_none() {
+        if c.marks.is_empty() && paragraph.is_none() && c.pictures.is_empty() {
             buffer.set_text(&c.text, &attrs, Shaping::Advanced, Some(align));
         } else {
             // The marked stretches with their looks, and what is between them plain.
@@ -511,6 +541,37 @@ impl Typesetter {
                     }
                 }
             }
+            // A picture among the words: its letter in the font of empty boxes, at the size of its
+            // box, made as wide as the box with spacing (in ems of that size), on a line at least
+            // as tall as it is. Never bold nor slanted: it is not a letter of the words.
+            for &(at, size, wide) in &c.pictures {
+                let (a, b) = (at as usize, at as usize + crate::markdown::PICTURE.len_utf8());
+                if c.text.get(a..b).is_none_or(|t| !t.starts_with(crate::markdown::PICTURE)) {
+                    continue;
+                }
+                let Some(k) = spans.iter().position(|s| s.0 <= a && b <= s.1) else { continue };
+                let (size, wide) = (f32::from_bits(size), f32::from_bits(wide));
+                let tall = (px * size).max(1.0);
+                let box_attrs = attrs
+                    .clone()
+                    .family(Family::Name(PICTURE_FAMILY))
+                    .weight(Weight::NORMAL)
+                    .style(cosmic_text::Style::Normal)
+                    .metrics(Metrics::new(tall, (px * line_height).max(tall * 1.08)))
+                    .letter_spacing(wide / size - 1.0);
+                let (s0, s1, around) = spans.remove(k);
+                let mut parts = Vec::with_capacity(3);
+                if s0 < a {
+                    parts.push((s0, a, around.clone()));
+                }
+                parts.push((a, b, box_attrs));
+                if b < s1 {
+                    parts.push((b, s1, around));
+                }
+                for (i, p) in parts.into_iter().enumerate() {
+                    spans.insert(k + i, p);
+                }
+            }
             buffer.set_rich_text(spans.iter().map(|(a, b, at)| (&c.text[*a..*b], at.clone())), &attrs, Shaping::Advanced, Some(align));
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -538,6 +599,7 @@ impl Typesetter {
         let mut full = false;
         let mut cursors: Vec<(usize, f32)> = Vec::new();
         let mut lines: Vec<TextLine> = Vec::new();
+        let mut pictures: Vec<PlacedPicture> = Vec::new();
         // A letter's place counts from the start of its paragraph: where each
         // one starts in the whole text, split as the buffer split it.
         let starts: Vec<usize> = cosmic_text::LineIter::new(&c.text).map(|(r, _)| r.start).collect();
@@ -584,6 +646,17 @@ impl Typesetter {
                 if k < leading {
                     continue;
                 }
+                // A picture's box: as wide as its letter, as tall as it asked, its middle where the
+                // middle of a capital is (as an emoji sits), inside its line where it fits.
+                if let Some(&(at, size, _)) = c.pictures.iter().find(|p| p.0 as usize == from + g.start) {
+                    let tall = px * f32::from_bits(size);
+                    let mut top = run.line_y - px * 0.36 - tall * 0.5;
+                    if tall <= run.line_height {
+                        top = top.clamp(run.line_top, run.line_top + run.line_height - tall);
+                    }
+                    pictures.push(PlacedPicture { at, rect: [x_of(k, g), top, g.w, tall] });
+                    continue;
+                }
                 let f = g.physical((-shift * s, 0.0), s);
                 let Some((slot, left, top, colored)) = self.glyph(f.cache_key, &mut full) else { continue };
                 let x = (f.x + left) as f32;
@@ -602,14 +675,15 @@ impl Typesetter {
             Some(fixed) => fixed,
             None => w,
         };
-        Layout { glyphs, size: (across, h), cursors, lines, tables: Vec::new() }
+        Layout { glyphs, size: (across, h), cursors, lines, tables: Vec::new(), pictures }
     }
 
     /// The bytes from `a` to `b` of a text laid out on their own, `width` wide
     /// (or as wide as they are), with their marks: a piece of a text with blocks.
     fn piece(&mut self, c: &LayoutKey, a: usize, b: usize, width: Option<f32>) -> Layout {
         let marks = c.marks.iter().filter(|m| (m.1 as usize) > a && (m.0 as usize) < b).map(|m| ((m.0 as usize).max(a) as u32 - a as u32, (m.1 as usize).min(b) as u32 - a as u32, m.2)).collect();
-        let key = LayoutKey { text: c.text[a..b].to_owned(), marks, width: width.map(|w| w.ceil().max(1.0) as u32), max_lines: None, tight: true, blocks: Vec::new(), ..c.clone() };
+        let pictures = c.pictures.iter().filter(|p| (p.0 as usize) >= a && (p.0 as usize) < b).map(|p| (p.0 - a as u32, p.1, p.2)).collect();
+        let key = LayoutKey { text: c.text[a..b].to_owned(), marks, pictures, width: width.map(|w| w.ceil().max(1.0) as u32), max_lines: None, tight: true, blocks: Vec::new(), ..c.clone() };
         self.lay_out_once(&key)
     }
 
@@ -620,12 +694,13 @@ impl Typesetter {
         let width = c.width.map(|w| w as f32);
         let px = f32::from_bits(c.px);
         let s = self.scale;
-        let mut out = Layout { glyphs: Vec::new(), size: (0.0, 0.0), cursors: Vec::new(), lines: Vec::new(), tables: Vec::new() };
+        let mut out = Layout { glyphs: Vec::new(), size: (0.0, 0.0), cursors: Vec::new(), lines: Vec::new(), tables: Vec::new(), pictures: Vec::new() };
         let (mut y, mut right) = (0f32, 0f32);
         // A piece where it goes: its letters and lines moved there, its bytes counted from `from`.
         let put = |out: &mut Layout, m: &Layout, dx: f32, dy: f32, from: usize, right: &mut f32| {
             let (dx, dy) = ((dx * s).round() / s, (dy * s).round() / s);
             out.glyphs.extend(m.glyphs.iter().map(|g| PlacedGlyph { rect: [g.rect[0] + dx, g.rect[1] + dy, g.rect[2], g.rect[3]], at: g.at + from as u32, ..*g }));
+            out.pictures.extend(m.pictures.iter().map(|p| PlacedPicture { at: p.at + from as u32, rect: [p.rect[0] + dx, p.rect[1] + dy, p.rect[2], p.rect[3]] }));
             out.lines.extend(m.lines.iter().map(|l| TextLine { top: l.top + dy, bottom: l.bottom + dy, cursors: l.cursors.iter().map(|k| (k.0 + from, k.1 + dx)).collect() }));
             *right = right.max(dx + m.size.0);
         };
@@ -657,6 +732,7 @@ impl Typesetter {
                     // The mark goes on the first line of its words, before them.
                     let dy = (y * s).round() / s;
                     out.glyphs.extend(mark.glyphs.iter().map(|g| PlacedGlyph { rect: [g.rect[0], g.rect[1] + dy, g.rect[2], g.rect[3]], at: g.at + from as u32, ..*g }));
+                    out.pictures.extend(mark.pictures.iter().map(|p| PlacedPicture { at: p.at + from as u32, rect: [p.rect[0], p.rect[1] + dy, p.rect[2], p.rect[3]] }));
                     if let (Some(l), Some(m)) = (out.lines.get_mut(first), mark.lines.first()) {
                         let mut cursors: Vec<(usize, f32)> = m.cursors.iter().filter(|k| k.0 < body - from).map(|k| (k.0 + from, k.1)).collect();
                         cursors.append(&mut l.cursors);
@@ -761,6 +837,7 @@ impl Typesetter {
                 tallest = tallest.max(m.size.1);
                 let (dx, dy) = (((cols[k] + pad_x) * s).round() / s, ((ry + pad_y) * s).round() / s);
                 out.glyphs.extend(m.glyphs.iter().map(|g| PlacedGlyph { rect: [g.rect[0] + dx, g.rect[1] + dy, g.rect[2], g.rect[3]], at: g.at + *a as u32, ..*g }));
+                out.pictures.extend(m.pictures.iter().map(|p| PlacedPicture { at: p.at + *a as u32, rect: [p.rect[0] + dx, p.rect[1] + dy, p.rect[2], p.rect[3]] }));
                 out.lines.extend(m.lines.iter().map(|l| TextLine { top: l.top + dy, bottom: l.bottom + dy, cursors: l.cursors.iter().map(|q| (q.0 + a, q.1 + dx)).collect() }));
             }
             ry += tallest + pad_y * 2.0;
@@ -2435,6 +2512,34 @@ mod tests {
         let key = LayoutKey::marked(r.text.clone(), laid, &Style::new(14.0, crate::scene::color(1.0, 1.0, 1.0)), Some(width)).blocked(r.blocks);
         let m = t.lay_out(&key);
         (r.text, m)
+    }
+
+    #[test]
+    fn a_picture_among_the_words_goes_with_its_name() {
+        let mut t = Typesetter::new();
+        let face = "[![@](face.png){rows=48 fps=12 size=1.3}Ana](@Ana)";
+        let src = format!("- uno {face} dos {face} tres cuatro {face} cinco seis siete {face}\n\n**{face}** ocho nueve diez {face}");
+        let r = crate::markdown::read(&src, crate::markdown::Options::default());
+        let laid: Vec<(u32, u32, u8)> = r.marks.iter().filter(|m| m.2 & crate::markdown::LOOKS != 0).map(|m| (m.0, m.1, m.2 & crate::markdown::LOOKS)).collect();
+        for width in [90.0, 130.0, 400.0] {
+            let key = LayoutKey::marked(r.text.clone(), laid.clone(), &Style::new(14.0, crate::scene::color(1.0, 1.0, 1.0)), Some(width)).blocked(r.blocks.clone()).pictured(&r.inline);
+            let m = t.lay_out(&key);
+            assert_eq!(m.pictures.len(), 6, "every picture placed, in the list and out of it, at {width}");
+            for p in &m.pictures {
+                // A box as tall and as wide as it asked (1.3 em), and the name on its line, right after it.
+                assert!((p.rect[3] - 14.0 * 1.3).abs() < 0.5 && (p.rect[2] - 14.0 * 1.3).abs() < 1.5, "{p:?}");
+                let name = p.at + crate::markdown::PICTURE.len_utf8() as u32;
+                let a = m.glyphs.iter().find(|g| g.at == name).expect("its name's first letter");
+                assert!(a.rect[0] >= p.rect[0] + p.rect[2] - 1.0 && a.rect[0] < p.rect[0] + p.rect[2] + 6.0, "the name right after it at {width}: {p:?} {:?}", a.rect);
+                assert!(a.rect[1] < p.rect[1] + p.rect[3] && a.rect[1] + a.rect[3] > p.rect[1], "on the same line at {width}");
+                // Its letter draws nothing: no glyph of the empty font where it is.
+                assert!(m.glyphs.iter().all(|g| g.at != p.at));
+            }
+            // A press on the picture is on its link: the link's spans take its box in.
+            let (a, b) = (r.links[0].0 as usize, r.links[0].1 as usize);
+            let p = m.pictures.iter().find(|p| p.at as usize == a).unwrap();
+            assert!(m.spans(a, b).iter().any(|s| s[0] <= p.rect[0] + 1.0 && s[2] >= p.rect[0] + p.rect[2] - 1.0), "{:?} {p:?}", m.spans(a, b));
+        }
     }
 
     #[test]

@@ -1344,6 +1344,22 @@ text r.text { at: 2, 2; width: 520; size: 13.5; color: ink; markdown: true; sele
 
 In colour, with `markdown: true`: **`link:`** colours a link's words and an `@name` (`@launch-brief.md`, `@Research`; one in the middle of a word, like an e-mail, is not one), **`code:`** what is between backticks and fenced, **`quote:`** a `> quote`, a fenced block's language and a table's plate and lines (otherwise the text's colour, faint), **`heading:`** a `# title`, and **`strike:`** the line across what is struck through (otherwise the colour of its letters). Each is a colour like `color:` (`if(…)`, `mix(…)` and names work); the ones not given keep the text's colour.
 
+**Pictures among the words: `![alt](where){…}`.** A picture written as markdown writes it and followed by braces —`![@](faces/ana.png){}`— is not its words nor a picture on a line of its own: it is a box the size of a letter on the line, drawn from that picture, and it goes with the words as a letter does: it wraps with the word it touches (`![@](…){}Ana` breaks before the face, never between the face and the name), it is bold or a link's colour around it without becoming either, it can be selected, and in a link's words —`[![@](faces/ana.png){}Ana](@Ana)`— a press on it is a press on the link. Where it is is what `images:` takes: an absolute path, a path from the scene's folder, an icon's name or a `data:` name; a file written again under the same name is asked for with `?2`, `?3`… as a live image is. It works in any text, with `markdown: true` or without: in a plain text only this mark is read. **What the braces say**, each `name=value`, separated by spaces or commas, any of them or none:
+
+| | |
+|---|---|
+| `size=1.25` | how tall its box is, in ems of the text's size (1.25 if not said, about an emoji's). Its middle is where the middle of a capital is; a box taller than the line makes that line as tall as it needs |
+| `width=1.25` | how wide its box is, in ems (as tall as it is if not said). **The box's shape is the picture's cell's**: a picture of another shape is fitted inside it, as `image` does |
+| `columns=6` · `rows=4` | the picture is a sheet of that many cells across and down, read left to right and then down (one cell if not said) |
+| `frames=24` | how many of its cells play, in order (all if not said). Alone, with no `columns` nor `rows`, the sheet is a strip of that many frames one under another, which is how a film is kept |
+| `fps=12` | how many cells a second (10 if not said). The render wakes up only when the next cell is due and only while the picture is seen (not cut out by a clip: a row scrolled away), and with reduced motion (`motion.reduced`) it stays on its first |
+
+```
+text m.text { width: 420; size: 14; color: ink; markdown: true; link: #74b9ff }
+```
+
+With `m.text` saying `se lo paso a [![@](agents/faces/bo.png){rows=48 fps=12 size=1.3}Bo](@Bo), **ya**`, Bo's face moves in the line, 1.3 times as tall as the letters, before the name; face and name are one link, pressed as an `@name` is (`on("link", …)` hears `@Bo`). In the plain text —what is copied, what `letter_*` counts, what an agent is told— a picture is one letter (`U+10FFFD`, of a private plane no font draws), and it is copied and told as its words, the alt between `[` and `]`: that line is copied as `se lo paso a @Bo, ya`. While the picture loads, and if it never does, its box is empty: the words around it do not move. Many in a long text cost little: the layout that places them is kept as any text's is, the picture is loaded once at the size its cell is drawn at and shared by every text that shows it at that size, and only the cell changes from frame to frame.
+
 **Its spacing: `paragraph: 9.5` and `list_indent: 2`.** A blank line between two blocks of a markdown text is a whole line by default; with `paragraph:` it is that tall in pixels. `list_indent:` puts that many spaces before every point of a list, the first level too (each level below adds three).
 
 **Code as a block: `code_block: #1b1e22`.** With it, each fenced block of a markdown text is a box of that colour with a line round it, a head with its language (`code` if it says none) and **Copy**, and its lines numbered; pressing Copy puts its code on the clipboard and tells the logic, `on("copy", function(code) … end)`. Without it, the block is its language over the code in monospace.

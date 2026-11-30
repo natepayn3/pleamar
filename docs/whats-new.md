@@ -2,6 +2,14 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **0.8.0-exp (exp2): pictures among the words.** `![alt](where){…}` in a text
+  —markdown or plain— is a picture the size of a letter on the line: it wraps
+  with the word it touches, sits in bold and in links without becoming them,
+  is selected with the words and copied as its alt. From a still, or from a
+  sheet or strip of frames that plays by the clock (`{rows=48 fps=12}`), as
+  `cell:` plays one, stopping with reduced motion and when it is not seen:
+  an agent's face before its name in a conversation, a custom emoji. The
+  language is still 0.12: what is new is what a text's words can say.
 - **Language 0.12 (exp2): a window with a frame of its own does what a
   compositor's frame does.** `minimize self`, `maximize self`, `restore self`,
   `toggle maximize self` and `toggle fullscreen self` ask the compositor for the

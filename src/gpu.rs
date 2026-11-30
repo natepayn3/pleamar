@@ -476,9 +476,16 @@ pub struct PlacedText {
     pub origin: (f32, f32),
     pub affine: Affine,
     pub limit: Option<[f32; 4]>,
+    /// Its pictures among the words: copied, each is its words.
+    pub pictures: Vec<crate::markdown::InlinePicture>,
 }
 
 impl PlacedText {
+    /// Bytes `a` to `b` of it as they are copied: each picture among them as its words.
+    pub fn copied(&self, a: usize, b: usize) -> String {
+        crate::markdown::with_alts(&self.text[a..b], a, &self.pictures)
+    }
+
     /// A point of the scene in the text's own place, from its corner.
     pub fn local(&self, x: f32, y: f32) -> (f32, f32) {
         let (x, y) = self.affine.inverse().apply(x, y);
@@ -3484,11 +3491,14 @@ impl DrawList {
                     // With `markdown:`, its marks go; everything from here on reads it without them.
                     // With `images:`, a picture alone on its line takes as many lines as it is tall.
                     let picture_lines = style.images.map_or(0, |h| (h / (style.px * style.line_height)).ceil().max(1.0) as u32);
-                    let (text, md_marks, md_links, md_pictures, md_code, md_blocks) = if style.markdown {
+                    // Pictures among its words (`![alt](where){…}`), markdown or not: each a letter of it.
+                    let (text, md_marks, md_links, md_pictures, md_code, md_blocks, md_inline) = if style.markdown {
                         let r = crate::markdown::read(&text, crate::markdown::Options { picture_lines, boxed: style.code_block.is_some(), paragraph: style.paragraph.is_some(), list_indent: style.list_indent });
-                        (std::borrow::Cow::Owned(r.text), r.marks, r.links, r.pictures, r.code, r.blocks)
+                        (std::borrow::Cow::Owned(r.text), r.marks, r.links, r.pictures, r.code, r.blocks, r.inline)
+                    } else if let Some((plain, inline)) = crate::markdown::plain_pictures(&text) {
+                        (std::borrow::Cow::Owned(plain), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), inline)
                     } else {
-                        (text, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                        (text, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
                     };
                     // `mark from..to, …`: its bytes as they are now, on whole letters.
                     let marks: Vec<(u32, u32, Option<[f32; 3]>, u8)> = style
@@ -3515,7 +3525,7 @@ impl DrawList {
                     } else {
                         LayoutKey::marked(text.to_string(), laid, style, width.as_ref().map(|w| w.eval(c)))
                     };
-                    let key = key.paragraphed(style.paragraph.filter(|_| style.markdown)).blocked(md_blocks);
+                    let key = key.paragraphed(style.paragraph.filter(|_| style.markdown)).blocked(md_blocks).pictured(&md_inline);
                     // And what is in a colour of its own: what the markdown marks, in the
                     // colours the text gives it, then each mark; where they meet, the last.
                     let mut paints: Vec<(u32, u32, [f32; 3])> = Vec::new();
@@ -3605,7 +3615,7 @@ impl DrawList {
                                 _ => ink,
                             };
                             let left = anchor.0 == 0.0 && left_aligned;
-                            self.texts_seen.push(SeenText { at: idx, text: text.to_owned(), bounds: b, ink, clipped: !seen, left, room });
+                            self.texts_seen.push(SeenText { at: idx, text: crate::markdown::with_alts(text, 0, &md_inline), bounds: b, ink, clipped: !seen, left, room });
                         }
                     }
                     // Its pictures (`images:`), each in the room its lines make, as wide as the text
@@ -3718,7 +3728,40 @@ impl DrawList {
                                 });
                             }
                         }
-                        self.selectable.push(PlacedText { at: idx, text: text.to_owned(), layout: m.clone(), origin: (x0, y0), affine, limit });
+                        self.selectable.push(PlacedText { at: idx, text: text.to_owned(), layout: m.clone(), origin: (x0, y0), affine, limit, pictures: md_inline.clone() });
+                    }
+                    // Its pictures among the words, each in the box its letter took: the cell of its
+                    // sheet the clock is at (the first with less motion), woken for the next one.
+                    // One cut out by a clip (a row scrolled away) is neither drawn nor woken for.
+                    if !m.pictures.is_empty() {
+                        let limit = clips.iter().map(|k| k.1).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
+                        let grown = affine.m[0].hypot(affine.m[1]).max(affine.m[2].hypot(affine.m[3])).max(0.01);
+                        let s = tip_scale;
+                        for placed in &m.pictures {
+                            let Some(p) = md_inline.iter().find(|p| p.at == placed.at) else { continue };
+                            let d = [((x0 + placed.rect[0]) * s).round() / s, ((y0 + placed.rect[1]) * s).round() / s, placed.rect[2], placed.rect[3]];
+                            let b = affine.bounds([d[0], d[1], d[0] + d[2], d[1] + d[3]]);
+                            if limit.is_some_and(|l| b[0] >= l[2] || b[2] <= l[0] || b[1] >= l[3] || b[3] <= l[1]) {
+                                continue;
+                            }
+                            // The whole sheet, at the size each cell is drawn at.
+                            let cell = ((d[2] * grown).round().max(1.0) as u32, (d[3] * grown).round().max(1.0) as u32);
+                            let Some(slot) = tip.named_image(&p.src, (cell.0 * p.columns, cell.1 * p.rows)) else { continue };
+                            let (which, next) = p.cell(self.clock, self.reduced_motion);
+                            if let Some(t) = next {
+                                self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                            }
+                            let mut uv = slot.uv();
+                            let (cx, cy) = ((which % p.columns) as f32, (which / p.columns) as f32);
+                            let (w, h) = ((uv[2] - uv[0]) / p.columns as f32, (uv[3] - uv[1]) / p.rows as f32);
+                            uv = [uv[0] + cx * w, uv[1] + cy * h, uv[0] + (cx + 1.0) * w, uv[1] + (cy + 1.0) * h];
+                            let at = self.element_count();
+                            self.sprite(d, uv, a, None, false, false, affine, &clips);
+                            if slot.page > 0 && self.element_count() > at {
+                                self.elements[at * PER_ELEMENT + 1] = slot.page as f32;
+                                self.picture_marks.push((at as u32, slot.page));
+                            }
+                        }
                     }
                     // A letter's colour: the last stretch it falls in, or the text's.
                     let tint = |g: &crate::text::PlacedGlyph| crate::text::colour_of(g, &paints, rgb);
