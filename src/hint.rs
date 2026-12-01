@@ -108,6 +108,13 @@ impl Walking {
             })
             .collect();
         if zones.is_empty() {
+            //  This copy has nothing to offer. A walking that is on belongs to another copy: the
+            //  render tries every copy of a `screens: each` surface before choosing one, and a
+            //  copy that cannot be walked must not end the one that can, nor take its rows down
+            //  in the same frame (#178). Only the element that was walking ends for want of zones.
+            if self.hint.is_some_and(|w| w != h) {
+                return 0;
+            }
             self.stop();
             return 0;
         }
@@ -589,6 +596,36 @@ mod tests {
         assert!(!in_sight(&cut, 1, [10.0, 20.0, 90.0, 80.0]), "above it: out of sight");
         assert!(!in_sight(&cut, 1, [10.0, 600.0, 90.0, 660.0]), "below it: out of sight");
         assert!(in_sight(&cut, 7, [10.0, 20.0, 90.0, 80.0]), "no instruction, nothing clips");
+    }
+
+    #[test]
+    fn a_copy_with_nothing_to_offer_does_not_end_the_one_that_has_something() {
+        // pleamar#178: two copies (a `screens: each` surface), tried in turn by the render. The
+        // first has a zone, the second none (its monitor shows nothing there).
+        let dir = std::env::temp_dir().join(format!("pleamar-hint-178-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("copies.plm");
+        std::fs::write(
+            &path,
+            "scene Copies {\n    surface { size: 400, 200 }\n    group {\n        zone box a { from: 0, 0; size: 50, 50; cursor: pointer; label: \"A\" }\n        box { from: 0, 0; size: 50, 50; color: #ffffff }\n        hints one { max: 8 }\n    }\n    group {\n        zone box b { from: 100, 0; size: 50, 50; cursor: pointer; label: \"B\" }\n        box { from: 100, 0; size: 50, 50; color: #ffffff }\n        hints two { max: 8 }\n    }\n}\n",
+        )
+        .unwrap();
+        let (scene, _) = crate::language::read_file(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((scene.hints.len(), scene.zones.len()), (2, 2));
+        let bounds = vec![Some([0.0, 0.0, 50.0, 50.0]), Some([100.0, 0.0, 150.0, 50.0])];
+        let cut = vec![None; scene.instrs.len()];
+        let shown = [[0.0, 0.0, 400.0, 200.0]];
+        let only_a = [true, false];
+        let mut w = Walking::default();
+        assert_eq!(w.start(&scene, 0, &only_a, &bounds, &cut, &shown, 8), 1);
+        assert_eq!(w.start(&scene, 1, &only_a, &bounds, &cut, &shown, 8), 0, "the second copy offers nothing");
+        assert!(w.on() && w.current() == Some(0), "and the first one is still walked");
+        assert_eq!(w.take_stopped(), None, "with nothing of it to take down");
+        // The element that is walked, with its own zones gone, does end.
+        assert_eq!(w.start(&scene, 0, &[false, false], &bounds, &cut, &shown, 8), 0);
+        assert!(!w.on());
+        assert_eq!(w.take_stopped(), Some(0));
     }
 
     #[test]

@@ -2540,8 +2540,11 @@ pub fn run(
                         hint_surface = Some(surface_of(h).unwrap_or(0));
                         hint_keys_gone = None;
                         let own = hint_surface.and_then(|s| scene.surfaces.get(s)).map_or(scene.surface().keyboard, |s| s.keyboard);
-                        let has_it = have_keyboard && (key_surface.is_none() || key_surface == hint_surface);
-                        if !has_it && own == Keyboard::OnDemand && keyboard_lent.is_none() {
+                        //  Borrowed while it lasts even when the copy already seems to have it: a scene
+                        //  copied per monitor may report the keyboard on another copy, and then the
+                        //  walking heard nothing and ended (`the keyboard went elsewhere`) while the keys
+                        //  went to a window below (#178).
+                        if own == Keyboard::OnDemand && keyboard_lent.is_none() {
                             keyboard_lent = Some(Instant::now());
                             loan_grace = None;
                             walking.lend();
