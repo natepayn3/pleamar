@@ -1,0 +1,55 @@
+// expect: ok
+// A chat whose rows are read once or twice and stamped (the compiler's `stamp`): a keyed
+// model with a list in each record, a named column measured per row, springs, a spin, a rule
+// on change, a `let`, `show:`, zones pressed with the row's index, a component given the
+// record, a text right in the list (its measure given), a part included in the row, a group
+// with `z:`, a row's own list and `between`. Read with stamping or without, the scene is the same.
+scene StampChat {
+    surface { size: 480, 640 }
+    let ink = #f5f7f5
+    fact flash = -1
+    fact seq = 0
+    event opened ->
+    event pressed ->
+    model said max 12 { id: number; text: text; title: text; mine: bool; flag: bool; kind: number
+        list pics max 3 { w: number; name: text }
+    }
+    component Badge(r) {
+        size: 40, 16
+        box hit { from: 0, 0; size: 40, 16; corner: 8; color: ink; opacity: 20%; cursor: pointer }
+        text "{r.kind, 0}" { at: 20, 8; anchor: center; size: 9; color: ink }
+        on press hit { emit pressed(r.index) }
+    }
+    column chat ~quick { at: 10, 10; view: 460, 620; gap: 8; stick: end; keep: visible
+        for m in said key m.id {
+            column { place: if(m.mine, 1, 0)
+            prop lit = 0 ~calm
+            follow lit = if(flash == m.id, 1, 0)
+            prop pop = 9
+            spin pop by if(pop < 1, 1, 0)
+            on change seq while flash == m.id { pop: 0 ~0ms }
+            let wide = min(440, 200 + m.kind * 40)
+            column bub { place: if(m.mine, 1, 0); padding: 8; gap: 4; corner: 10; fill: mix(#1d2b27, #9ed6bd, 0.3 * lit); show: m.kind < 3
+                text m.text { width: wide - 16; size: 12; color: ink; markdown: true }
+                row { gap: 6
+                    for a in m.pics {
+                        group { size: a.w, 20
+                            box pic { from: 0, 0; size: a.w, 20; corner: 4; color: ink; opacity: 30%; label: a.name }
+                            on press pic { emit opened(a.index) }
+                        }
+                    }
+                }
+                Badge(m)
+                include "parts/stamp-row.plm"
+            }
+            group { size: 60, 60; place: if(m.mine, 1, 0); show: m.kind == 3; z: m.kind
+                ellipse { at: 30, 30; radius: 26 * min(1, pop); color: #e86a9a }
+                zone box face { from: 0, 0; size: 60, 60; label: m.title }
+                on press face { emit pressed(m.index) }
+            }
+            }
+            text m.title { size: 9; color: ink; opacity: 60% }
+        }
+        between { box { size: 440, 1; color: ink; opacity: 8% } }
+    }
+}

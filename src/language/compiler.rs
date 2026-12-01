@@ -59,6 +59,73 @@ impl FxHasher {
 use std::rc::Rc;
 use std::time::Duration;
 
+/// One of the compiler's maps, with what is written into it noted while a `for`'s row is read
+/// (`stamp`): reading is as with the map itself, and every write goes through here.
+struct JMap<K, V, const M: u8>(HashMap<K, V>);
+
+impl<K, V, const M: u8> Default for JMap<K, V, M> {
+    fn default() -> Self {
+        JMap(HashMap::default())
+    }
+}
+
+impl<K, V, const M: u8> std::ops::Deref for JMap<K, V, M> {
+    type Target = HashMap<K, V>;
+    fn deref(&self) -> &HashMap<K, V> {
+        &self.0
+    }
+}
+
+impl<K: std::hash::Hash + Eq + stamp::Journaled, V, const M: u8> JMap<K, V, M> {
+    fn insert(&mut self, k: K, v: V) -> Option<V> {
+        stamp::wrote(M, &k);
+        self.0.insert(k, v)
+    }
+    fn remove<Q: ?Sized + std::hash::Hash + Eq + stamp::Journaled>(&mut self, k: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        stamp::wrote(M, k);
+        self.0.remove(k)
+    }
+    fn entry(&mut self, k: K) -> std::collections::hash_map::Entry<'_, K, V> {
+        stamp::wrote(M, &k);
+        self.0.entry(k)
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V, const M: u8> FromIterator<(K, V)> for JMap<K, V, M> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(it: I) -> Self {
+        JMap(it.into_iter().collect())
+    }
+}
+
+/// The same, for a set.
+struct JSet<K, const M: u8>(HashSet<K>);
+
+impl<K, const M: u8> Default for JSet<K, M> {
+    fn default() -> Self {
+        JSet(HashSet::default())
+    }
+}
+
+impl<K, const M: u8> std::ops::Deref for JSet<K, M> {
+    type Target = HashSet<K>;
+    fn deref(&self) -> &HashSet<K> {
+        &self.0
+    }
+}
+
+impl<K: std::hash::Hash + Eq + stamp::Journaled, const M: u8> JSet<K, M> {
+    fn insert(&mut self, k: K) -> bool {
+        stamp::wrote(M, &k);
+        self.0.insert(k)
+    }
+}
+
+#[path = "stamp.rs"]
+mod stamp;
+
 type R<T> = Result<T, CompileError>;
 
 fn interned(s: &str) -> &'static str {
@@ -240,6 +307,7 @@ thread_local! {
 
 /// A shape with a name: it will be a zone if some rule names it, if it was declared
 /// with `zone` or if it carries `active`.
+#[derive(Clone, Debug)]
 struct Candidate {
     name: String,
     /// Where it was written (file × PER_FILE + line): said to an agent that points at it.
@@ -313,6 +381,8 @@ struct Scope {
     loose: HashMap<String, usize>,
     /// The values of the scene's folds a `repeat` keeps (see `fold`): not a turn's own `let`s.
     folds: bool,
+    /// A `for`'s row: which `for` and which row (`stamp`).
+    row_of: Option<stamp::RowOf>,
 }
 
 struct Component<'a> {
@@ -447,7 +517,7 @@ struct Compiler<'a> {
     group_depth: usize,
     /// The names of the `hints` elements read so far: each is a model of its own, so a model
     /// read after one with its name is an error, as is a second `hints` with it.
-    hint_names: HashSet<String>,
+    hint_names: JSet<String, 40>,
     /// Where each `hints` was written (line, column), by its place in `e.hints`: an `except:`
     /// naming no zone of its group is said there once the group is read.
     hint_at: Vec<(usize, usize)>,
@@ -461,12 +531,12 @@ struct Compiler<'a> {
     /// Stacks that scroll: their zone, their property, how far, how much per notch and with which spring.
     scrolls: Vec<(String, PropId, Expr, Expr, Spring, FactId, Option<FactId>, bool)>,
     /// Of the stacks that scroll, which ones are rows: they are dragged sideways.
-    row_scrolls: std::collections::HashSet<String>,
+    row_scrolls: JSet<String, 41>,
     /// Surfaces whose `open:` is resolved at the end: (which one, the fact, where it is written).
     pending_surfaces: Vec<(usize, &'a [Token], (usize, usize))>,
     /// The zones the scene names with `.hover` or `.pressed`, as written
     /// (`tile.$t`), and the springs made for them, to tie to their zones at the end.
-    hover_mentions: std::collections::HashSet<String>,
+    hover_mentions: JSet<String, 42>,
     /// While a zone's name is being declared (`declare_zone`).
     declaring_zone: bool,
     /// How much of the last colour read shows (`#ffffff1f`, or a named one that
@@ -474,10 +544,10 @@ struct Compiler<'a> {
     /// It is a sum when the colour chooses or mixes (`mix(#ffffff10, #00000010, t)`).
     last_alpha: std::cell::RefCell<Expr>,
     /// The same for the scene's named colours.
-    color_alpha: HashMap<String, Expr>,
+    color_alpha: JMap<String, Expr, 27>,
     zone_springs: Vec<(String, PropId, PropId)>,
     /// Their names, to know at once whether one is there (a scene with thousands of zones).
-    zone_springs_named: HashSet<String>,
+    zone_springs_named: JSet<String, 43>,
     /// `level: top, overlay while …`: read at the end, when every fact is known.
     pending_levels: Vec<(usize, Level, &'a [Token], (usize, usize))>,
     /// `reserve: n while expr`: read at the end, like the levels.
@@ -504,27 +574,27 @@ struct Compiler<'a> {
     brought_scenes: &'a [BroughtScene],
     /// What each event carries, when its declaration says it (`event moved(x, y)`): an
     /// `emit` of it is checked against it, also from another scene (issue 75, B).
-    event_fields: HashMap<String, Vec<&'static str>>,
+    event_fields: JMap<String, Vec<&'static str>, 26>,
     /// The folder of each file: a relative path is relative to the file that writes it.
     dirs: &'a [std::path::PathBuf],
     /// The boundary each library declares, by the number of its file: what it is
     /// called inside (`now`) and what it is really called (`Clock.now`).
-    boundary_of: HashMap<usize, HashMap<String, String>>,
+    boundary_of: JMap<usize, HashMap<String, String>, 28>,
     /// And the permissions it asks for its logic.
-    permissions_of: HashMap<usize, Permissions>,
+    permissions_of: JMap<usize, Permissions, 29>,
     /// Which pass the reading is on: `surface` reads its properties in 0 and its drawing in 2.
     pass: u8,
     /// Each surface and each popup look at a different piece of the same plane.
     next_origin: f32,
     /// The names of the enum values, as numbers: `critical` is 2.
-    values: HashMap<String, f32>,
+    values: JMap<String, f32, 25>,
     /// The ones that are in two enums with different numbers: on their own they say nothing.
-    ambiguous: std::collections::HashSet<String>,
+    ambiguous: JSet<String, 44>,
     /// What each copy in progress brings for the `children` of its component: the
     /// nodes, the scope of whoever wrote them, and whether they have already been placed.
     instance_children: Vec<InstanceChildren<'a>>,
     /// What the libraries declare: a `strict` component can read it.
-    from_library: std::collections::HashSet<String>,
+    from_library: JSet<String, 45>,
     /// What a `strict` component has read from the scene without asking for it: (component, name).
     unrequested: std::cell::RefCell<Vec<(String, String, (usize, usize))>>,
     unwatched: std::cell::Cell<bool>,
@@ -540,23 +610,23 @@ struct Compiler<'a> {
     /// language, the texts found without a translation, to say so once at the end.
     translations: Vec<(String, std::collections::HashMap<String, String>)>,
     untranslated: std::cell::RefCell<Vec<std::collections::BTreeSet<String>>>,
-    props: HashMap<String, PropId>,
-    facts: HashMap<String, FactId>,
-    signals: HashMap<String, SignalId>,
-    texts: HashMap<String, TextId>,
-    images: HashMap<String, ImageId>,
+    props: JMap<String, PropId, 1>,
+    facts: JMap<String, FactId, 2>,
+    signals: JMap<String, SignalId, 3>,
+    texts: JMap<String, TextId, 4>,
+    images: JMap<String, ImageId, 5>,
     /// The figures: an SVG read as geometry, by layers.
-    figures: HashMap<String, super::figure::Figure>,
+    figures: JMap<String, super::figure::Figure, 6>,
     /// The scene's own shaders, by name: their number in `Scene::shaders`.
-    shaders: HashMap<String, u32>,
-    models: HashMap<String, usize>,
-    measurements: HashMap<String, (PropId, PropId)>,
-    gestures: HashMap<String, GestureId>,
-    zones: HashMap<String, ZoneId>,
-    lets: HashMap<String, Expr>,
+    shaders: JMap<String, u32, 7>,
+    models: JMap<String, usize, 8>,
+    measurements: JMap<String, (PropId, PropId), 9>,
+    gestures: JMap<String, GestureId, 10>,
+    zones: JMap<String, ZoneId, 11>,
+    lets: JMap<String, Expr, 12>,
     /// On which line each loose `let` was declared: so as not to let another one, further
     /// down, change its meaning without saying anything.
-    let_lines: HashMap<String, usize>,
+    let_lines: JMap<String, usize, 13>,
     /// The same, for the scene's own `let`s also when read once per monitor's
     /// copy: where each was seen last, to tell two files that both write one.
     scene_let_lines: std::cell::RefCell<HashMap<String, usize>>,
@@ -564,11 +634,11 @@ struct Compiler<'a> {
     twice_noted: std::cell::RefCell<std::collections::HashSet<String>>,
     /// The scene's `let`s written outside any group, and on which line (inside
     /// a scope, its own `loose`).
-    loose_lets: HashMap<String, usize>,
+    loose_lets: JMap<String, usize, 14>,
     /// The groups being read: how many scopes were open when each began.
     groups: Vec<usize>,
-    colors: HashMap<String, Color>,
-    springs: HashMap<String, Spring>,
+    colors: JMap<String, Color, 15>,
+    springs: JMap<String, Spring, 16>,
     candidates: Vec<Candidate>,
     /// The group or copy whose children are sorted by `z:`, and the group
     /// with `z:` being read (one inside another is not sorted).
@@ -598,24 +668,24 @@ struct Compiler<'a> {
     /// whatever is declared inside it belongs to.
     current_class: String,
     scopes: Vec<Rc<Scope>>,
-    components: HashMap<String, Component<'a>>,
+    components: JMap<String, Component<'a>, 17>,
     copies: usize,
     /// The property each big `let` is computed in (see `let`), by what it
     /// computes: the same `let` read again in another monitor's copy is the
     /// same property, not one more. Only the first copy's are kept: those are
     /// the ones the render always moves (a copy whose monitor is not there is not).
-    let_props: HashMap<u64, Vec<(Expr, PropId)>>,
+    let_props: JMap<u64, Vec<(Expr, PropId)>, 31>,
     /// The properties of the loose `let`s that are each monitor's copy's own:
     /// the one the scene reads, which has one more per copy. A `let` that
     /// reads one of these is each copy's own too.
-    copy_props: std::collections::HashSet<u32>,
+    copy_props: JSet<u32, 46>,
     /// Reading a monitor's copy other than the first.
     later_copy: bool,
     /// A property of the scene's that a monitor's copy other than the first
     /// `follow`s: that copy's own, by the property's name and the copy's mark
     /// (`sh.h.0#screen1`). From the `follow` on, what that copy reads and its
     /// rules set is this one, and the first copy's is the property itself.
-    twins: HashMap<String, PropId>,
+    twins: JMap<String, PropId, 18>,
     /// How many groups with effects are open around what is being read.
     effects_depth: usize,
     /// Inside a `row` or a `column`, a child does not say where it goes: it goes to its slot.
@@ -628,32 +698,32 @@ struct Compiler<'a> {
     /// Where each property was declared: the same line read twice is the same
     /// declaration (a `repeat` inside a surface per monitor); another line with
     /// the same name is a mistake.
-    prop_sites: HashMap<String, (usize, usize)>,
+    prop_sites: JMap<String, (usize, usize), 19>,
     /// The transforms under which painting is happening: a zone inherits them.
     under: Vec<Transform>,
     /// Where each image was declared, and the image: read again from there, it is the same.
-    image_sites: HashMap<String, ((usize, usize), ImageId)>,
+    image_sites: JMap<String, ((usize, usize), ImageId), 20>,
     /// `let a[16]`: each array's length and the line it was declared on.
-    arrays: HashMap<String, (usize, usize)>,
+    arrays: JMap<String, (usize, usize), 21>,
     /// The elements already defined (`a.3`), and what each first copy computes:
     /// a monitor's copy that computes something else has one of its own.
-    elements: HashMap<String, String>,
+    elements: JMap<String, String, 22>,
     /// The `repeat`s at the scene's level whose definitions were read in pass 1,
     /// and how deep inside one of them the drawing pass is.
-    hoisted: HashSet<*const Node>,
+    hoisted: JSet<*const Node, 47>,
     in_hoisted: usize,
     /// Reading those definitions: for the scene (None) or for a monitor's copy.
     hoisting: Option<Option<usize>>,
     /// The scene's statements, as written.
     top: &'a [Entry],
     /// The arrays whose elements are arrays (`let dka[4][12]`).
-    rows: HashSet<String>,
+    rows: JSet<String, 48>,
     /// The scope the folds of the `repeat` being hoisted are kept in, and
     /// each turn's, by `repeat`, copy and turn, for its drawing and rules.
     fold_scope: Option<usize>,
-    turns: HashMap<(*const Node, Option<usize>, i64), Rc<Scope>>,
+    turns: JMap<(*const Node, Option<usize>, i64), Rc<Scope>, 30>,
     /// What each fold's last link computes for the scene.
-    folds: HashMap<String, String>,
+    folds: JMap<String, String, 23>,
     /// The pages (`include "…" while …`), as written: the file it includes and the page
     /// it is inside of.
     page_defs: Vec<(String, Option<usize>)>,
@@ -661,14 +731,16 @@ struct Compiler<'a> {
     page_of_file: Vec<Option<usize>>,
     /// What a page declares that nothing outside it may name: its properties, zones,
     /// measures, `let`s and components (not its facts, texts, models or events).
-    page_names: HashMap<String, usize>,
+    page_names: JMap<String, usize, 24>,
     /// Of those, the shapes, zones and measures: what is lit on them or measured
     /// (`row.hover`, `card.width`) is theirs too.
-    page_parts: HashSet<String>,
+    page_parts: JSet<String, 49>,
     /// What is named from outside the page that declares it, said at the end.
     page_reach: std::cell::RefCell<Vec<CompileError>>,
     /// The pages being read (pass 2): which one in `e.pages`, and where its lists stood.
     open_pages: Vec<OpenPage>,
+    /// What each child of a `for`'s rows learned, to stamp the rest (`stamp`).
+    stamps: stamp::Stamps<'a>,
 }
 
 /// A page being read: its place in `Scene::pages`, and how long each list was at its start.
@@ -714,12 +786,12 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
     let mut o = Compiler {
         e: Scene::default(),
         group_depth: 0,
-        hint_names: HashSet::default(),
+        hint_names: Default::default(),
         hint_at: Vec::new(),
         generated: &generated,
         translations: Vec::new(), untranslated: Default::default(),
-        props: HashMap::default(), facts: HashMap::default(), signals: HashMap::default(), texts: HashMap::default(), images: HashMap::default(), figures: HashMap::default(), shaders: HashMap::default(), models: HashMap::default(),
-        measurements: HashMap::default(), gestures: HashMap::default(), zones: HashMap::default(), lets: HashMap::default(), let_lines: HashMap::default(), scene_let_lines: Default::default(), twice_noted: Default::default(), auto_window: None, last_alpha: std::cell::RefCell::new(Expr::K(1.0)), color_alpha: HashMap::default(), loose_lets: HashMap::default(), groups: Vec::new(), colors: HashMap::default(),
+        props: Default::default(), facts: Default::default(), signals: Default::default(), texts: Default::default(), images: Default::default(), figures: Default::default(), shaders: Default::default(), models: Default::default(),
+        measurements: Default::default(), gestures: Default::default(), zones: Default::default(), lets: Default::default(), let_lines: Default::default(), scene_let_lines: Default::default(), twice_noted: Default::default(), auto_window: None, last_alpha: std::cell::RefCell::new(Expr::K(1.0)), color_alpha: Default::default(), loose_lets: Default::default(), groups: Vec::new(), colors: Default::default(),
         springs: vocab::SPRINGS.iter().map(|n| ((*n).to_owned(), match *n {
             "lively" => Spring::LIVELY,
             "calm" => Spring::CALM,
@@ -730,8 +802,8 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
             other => unreachable!("'{other}' is in the vocabulary, but it has no stiffness or damping"),
         })).collect(),
         under: Vec::new(), candidates: Vec::new(), zparents: vec![0], next_zparent: 1, zblock: None, rules: Vec::new(), errors: Vec::new(), declared: Vec::new(), symbols, noting: Default::default(), scratch: Default::default(), resolved_name: Default::default(), used: Default::default(), current_class: String::new(),
-        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: HashSet::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: HashMap::default(), boundary_of: HashMap::default(), permissions_of: HashMap::default(), pass: 0, next_origin: 0.0, values: HashMap::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: HashMap::default(), copies: 0, let_props: HashMap::default(), copy_props: Default::default(), later_copy: false, twins: HashMap::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: HashMap::default(), arrays: HashMap::default(), elements: HashMap::default(), hoisted: HashSet::default(), in_hoisted: 0, hoisting: None, top: &[], rows: HashSet::default(), fold_scope: None, turns: HashMap::default(), folds: HashMap::default(), image_sites: HashMap::default(), type_index: Default::default(),
-        page_defs: Vec::new(), page_of_file: Vec::new(), page_names: HashMap::default(), page_parts: HashSet::default(), page_reach: Default::default(), open_pages: Vec::new(),
+        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: Default::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: Default::default(), boundary_of: Default::default(), permissions_of: Default::default(), pass: 0, next_origin: 0.0, values: Default::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: Default::default(), copies: 0, let_props: Default::default(), copy_props: Default::default(), later_copy: false, twins: Default::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: Default::default(), arrays: Default::default(), elements: Default::default(), hoisted: Default::default(), in_hoisted: 0, hoisting: None, top: &[], rows: Default::default(), fold_scope: None, turns: Default::default(), folds: Default::default(), image_sites: Default::default(), type_index: Default::default(),
+        page_defs: Vec::new(), page_of_file: Vec::new(), page_names: Default::default(), page_parts: Default::default(), page_reach: Default::default(), open_pages: Vec::new(), stamps: Default::default(),
     };
     // Two facts that always exist: what the surface really measures. The
     // render sets them when the compositor configures it.
@@ -772,7 +844,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
         o.e.shader_clock = None;
     }
     o.e.wants_cursor = mentions(body, "cursor") || mentions_part(body, "cursor");
-    hover_mentions(body, &mut o.hover_mentions);
+    hover_mentions(body, &mut o.hover_mentions.0);
     // The translations first of all: the texts are read already knowing them,
     // wherever the block is —at the end, or in an imported library—.
     o.read_translations(body);
@@ -880,6 +952,10 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
         }
     }
     note("pass 2 (drawing)", &mut laps);
+    if std::env::var_os("PLEAMAR_STAMP_LOG").is_some() {
+        let t = o.stamps.times;
+        eprintln!("stamp · {} children of rows read, {} carried · carrying {:.0} ms, putting in {:.0} ms, comparing {:.0} ms, reading (outermost) {:.0} ms", o.stamps.read, o.stamps.stamped, t[0] * 1e3, t[1] * 1e3, t[2] * 1e3, t[3] * 1e3);
+    }
     o.materialize_zones();
     note("zones", &mut laps);
     // From rule nodes to compiled rules: one can give several, or none.
@@ -1312,8 +1388,8 @@ fn has_parameter(n: &Node, word: &str) -> bool {
 
 /// The zones named with `.hover` or `.pressed` anywhere in the scene, as they
 /// are written: only those get their springs.
-fn hover_mentions(entries: &[Entry], out: &mut std::collections::HashSet<String>) {
-    let scan = |t: &[crate::language::tokens::Token], out: &mut std::collections::HashSet<String>| {
+fn hover_mentions(entries: &[Entry], out: &mut HashSet<String>) {
+    let scan = |t: &[crate::language::tokens::Token], out: &mut HashSet<String>| {
         for t in t {
             if let TokenKind::Id(w) = &t.kind {
                 for end in [".hover", ".pressed"] {
@@ -1600,6 +1676,8 @@ impl<'a> Compiler<'a> {
             *clips = (*clips).min(open.clips);
             self.page_edge();
             let (i, b, r) = (self.e.instrs.len(), self.e.behaviors.len(), self.rules.len());
+            // (A `for`'s row that does this is read, not stamped.)
+            stamp::refuse("it changes what was made before it");
             let p = &mut self.e.pages[open.k];
             p.instrs = open.instrs..i;
             p.behaviors = open.behaviors..b;
@@ -1825,12 +1903,12 @@ impl<'a> Compiler<'a> {
                 }
             };
             if g != interpolated {
-                if let Some(e) = self.scopes.last_mut().map(Rc::make_mut) {
+                if let Some(e) = self.last_scope_mut() {
                     e.alias.insert(format!("{interpolated}.{part}"), name.clone());
                 }
                 // By its number from the rest of the row too: `port.0.hover`.
                 if local.contains('$') {
-                    if let Some(e) = self.row_scope().map(Rc::make_mut) {
+                    if let Some(e) = self.row_scope_mut() {
                         e.alias.insert(format!("{interpolated}.{part}"), name);
                     }
                 }
@@ -1848,8 +1926,21 @@ impl<'a> Compiler<'a> {
     }
 
     /// The scope of the `for`'s row being read, the innermost one.
-    fn row_scope(&mut self) -> Option<&mut Rc<Scope>> {
-        self.scopes.iter_mut().rev().find(|e| e.row)
+    fn row_scope_mut(&mut self) -> Option<&mut Scope> {
+        let k = self.scopes.iter().rposition(|e| e.row)?;
+        Some(self.scope_mut_at(k))
+    }
+
+    /// The innermost scope, to write in. Every scope written goes through `scope_mut_at`:
+    /// a `for`'s row being read notes it (`stamp`).
+    fn last_scope_mut(&mut self) -> Option<&mut Scope> {
+        let k = self.scopes.len().checked_sub(1)?;
+        Some(self.scope_mut_at(k))
+    }
+
+    fn scope_mut_at(&mut self, k: usize) -> &mut Scope {
+        stamp::touch_scope(&self.scopes[k]);
+        Rc::make_mut(&mut self.scopes[k])
     }
 
     /// The mark of the screen copy being read, if any: `#screen1`.
@@ -2006,11 +2097,11 @@ impl<'a> Compiler<'a> {
         if in_row && !from_scene && !suffix.is_empty() {
             // The rest of the row names it by its number: `on press port.0`.
             let g = format!("{own}{interpolated}{suffix}");
-            if let Some(e) = self.row_scope().map(Rc::make_mut) {
+            if let Some(e) = self.row_scope_mut() {
                 e.alias.insert(interpolated.clone(), g);
             }
         }
-        match self.scopes.last_mut().map(Rc::make_mut) {
+        match self.last_scope_mut() {
             Some(e) if !e.suffix.is_empty() && (!local.contains('$') || in_component) && !from_scene => {
                 let g = format!("{own}{interpolated}{suffix}");
                 e.alias.insert(interpolated, g.clone());
@@ -2500,7 +2591,8 @@ impl<'a> Compiler<'a> {
     fn resolve(&self, c: &Cur, n: &str) -> R<Expr> {
         let noting = self.noting.take();
         // First what is inside —parameters and `let`s of the component—, then what is outside.
-        if let Some(e) = self.scopes.iter().rev().find_map(|e| e.exprs.get(n)) {
+        if let Some((s, e)) = self.scopes.iter().rev().find_map(|s| s.exprs.get(n).map(|e| (s, e))) {
+            stamp::read_from(s, n);
             return Ok(e.clone());
         }
         let g = self.global(n);
@@ -3168,7 +3260,7 @@ impl<'a> Compiler<'a> {
         // Its rows hang from its name (`walk.count`, `walk.0.key`), so it is a
         // name with parts: without this, inside a copy per monitor the name is
         // aliased to `walk#screen0` and `walk.count` stops resolving.
-        if let Some(e) = self.scopes.last_mut().map(std::rc::Rc::make_mut) {
+        if let Some(e) = self.last_scope_mut() {
             e.with_parts.insert(local.clone());
         }
         c.expect_end()?;
@@ -3316,6 +3408,8 @@ impl<'a> Compiler<'a> {
         self.group_depth -= 1;
         let closed = self.e.instrs.len();
         for k in first_hint..self.e.hints.len() {
+            // (A `for`'s row that does this is read, not stamped.)
+            stamp::refuse("it changes what was made before it");
             let h = &mut self.e.hints[k];
             if h.instrs.start == 0 && h.instrs.end == 0 {
                 h.instrs = opened..closed;
@@ -3780,7 +3874,7 @@ impl<'a> Compiler<'a> {
                     let local = c.id("a name for the measure")?;
                     let name = self.declare(&local);
                     let part = self.interpolate_in(&local);
-                    if let Some(e) = self.scopes.last_mut().map(Rc::make_mut) {
+                    if let Some(e) = self.last_scope_mut() {
                         e.with_parts.insert(part);
                     }
                     // Brought forward already (a component's `size:` reads it): the same one.
@@ -3897,7 +3991,7 @@ impl<'a> Compiler<'a> {
                             };
                             return Err(CompileError::at(n.line, n.col, format!("there is already a `let {name}` outside any group ({at}), and a group does not keep its `let`s: this one would change what `{name}` means in everything after it, outside the group too. Give this one another name")));
                         }
-                        _ if !in_group => match self.scopes.last_mut().map(Rc::make_mut) {
+                        _ if !in_group => match self.last_scope_mut() {
                             Some(e) => {
                                 e.loose.insert(name.clone(), n.line);
                             }
@@ -3968,7 +4062,7 @@ impl<'a> Compiler<'a> {
                         let said = self.take_alpha();
                         c.expect_end()?;
                         if !opaque(&said) {
-                            match self.scopes.last_mut().map(Rc::make_mut) {
+                            match self.last_scope_mut() {
                                 Some(e) => e.color_alpha.insert(name.clone(), said),
                                 None => self.color_alpha.insert(name.clone(), said),
                             };
@@ -3980,7 +4074,7 @@ impl<'a> Compiler<'a> {
                         // each monitor's copy's own: that one stays as it is written.)
                         let own_per_copy = self.scopes.is_empty() && k.iter().any(|e| self.is_per_copy(e));
                         let k = if own_per_copy { k } else { k.map(|e| self.shared(&name, e)) };
-                        match self.scopes.last_mut().map(Rc::make_mut) {
+                        match self.last_scope_mut() {
                             Some(e) => e.colors.insert(name, k),
                             None => self.colors.insert(name, k),
                         };
@@ -4029,7 +4123,7 @@ impl<'a> Compiler<'a> {
                     } else {
                         e
                     };
-                    match self.scopes.last_mut().map(Rc::make_mut) {
+                    match self.last_scope_mut() {
                         Some(env) => env.exprs.insert(name.clone(), e.clone()),
                         None => self.lets.insert(name.clone(), e.clone()),
                     };
@@ -4355,7 +4449,7 @@ impl<'a> Compiler<'a> {
                     PEEKED.with(|m| m.set((n.line, n.col)));
                     let name = self.declare(local);
                     let part = self.interpolate_in(local);
-                    if let Some(e) = self.scopes.last_mut().map(Rc::make_mut) {
+                    if let Some(e) = self.last_scope_mut() {
                         e.with_parts.insert(part);
                     }
                     if !self.measurements.contains_key(&name) {
@@ -4371,7 +4465,7 @@ impl<'a> Compiler<'a> {
                     PEEKED.with(|m| m.set((n.line, n.col)));
                     self.current_class = word_at(0).unwrap_or("row").to_owned();
                     let name = self.declare(local);
-                    if let Some(e) = self.scopes.last_mut().map(Rc::make_mut) {
+                    if let Some(e) = self.last_scope_mut() {
                         e.with_parts.insert(local.to_owned());
                     }
                     // With `view:`, where it is at too: `lst.scroll` read in a `let` or by the
@@ -6280,6 +6374,8 @@ impl<'a> Compiler<'a> {
             // Like the keyboard's `while`: it can name a fact declared further down.
             self.pending_surfaces.push((which, fact, pos));
         }
+        // (A `for`'s row that does this is read, not stamped.)
+        stamp::refuse("it changes what was made before it");
         let s = &mut self.e.surfaces[which];
         if let Some(c) = p.get_mut("size") {
             // `size: full, 36`: the whole width of the monitor; `full, full`, all of it.
@@ -6607,13 +6703,14 @@ impl<'a> Compiler<'a> {
             return *p;
         }
         self.copies += 1;
-        let p = self.e.prop_with(interned(&format!("·{name}{}", self.copies)), 0.0, Spring::LIVELY);
+        let p = self.e.prop_with(interned(&self.counted(&format!("·{name}"))), 0.0, Spring::LIVELY);
         self.e.behaviors.push(Behavior::Bind { prop: p, to: e });
         if !self.later_copy {
             let e = match self.e.behaviors.last() {
                 Some(Behavior::Bind { to, .. }) => to.clone(),
                 _ => unreachable!("just pushed"),
             };
+            stamp::let_prop(&e, p);
             self.let_props.entry(key).or_default().push((e, p));
         }
         p
@@ -6624,6 +6721,13 @@ impl<'a> Compiler<'a> {
     /// computed once per frame in a property, and each child reads that. Written
     /// out in each of them, and in each of their zones, a list of *n* rows was
     /// *n²* nodes.
+    /// A name made unique by the copies counter, as it is now: `·placed1234`. A `for`'s row
+    /// being read notes it (`stamp`), to make the same name in another row.
+    fn counted(&self, prefix: &str) -> String {
+        stamp::counted(prefix, self.copies);
+        format!("{prefix}{}", self.copies)
+    }
+
     fn shared(&mut self, what: &str, e: Expr) -> Expr {
         if e.node_count() > 8 { self.computed_once(what, e).e() } else { e }
     }
@@ -7112,7 +7216,7 @@ impl<'a> Compiler<'a> {
         }
         c.expect_end()?;
         self.copies += 1;
-        env.suffix = format!("#{name}{}", self.copies);
+        env.suffix = self.counted(&format!("#{name}"));
         env.instance = Some((name.clone(), n.line));
         env.strict = self.components[&name].strict;
         env.library = Some(self.components[&name].node.line / super::PER_FILE).filter(|k| *k > 0);
@@ -7388,7 +7492,7 @@ impl<'a> Compiler<'a> {
             None => e,
         };
         let link = if e.node_count() > 8 { self.computed_once(&name, e).e() } else { e };
-        Rc::make_mut(&mut self.scopes[k]).exprs.insert(name, link);
+        self.scope_mut_at(k).exprs.insert(name, link);
         Ok(())
     }
 
@@ -7872,7 +7976,7 @@ impl<'a> Compiler<'a> {
             let fact_of = |o: &mut Self, part: &str| {
                 let full = match &name {
                     Some(local) => o.global(&format!("{local}.{part}")),
-                    None => format!("·window{}.{part}", o.copies),
+                    None => format!("{}.{part}", o.counted("·window")),
                 };
                 match o.facts.get(&full) {
                     Some(f) => *f,
@@ -7923,10 +8027,12 @@ impl<'a> Compiler<'a> {
             self.copies += 1;
             let prop = match early {
                 Some(p) => {
+                    // (A `for`'s row that does this is read, not stamped.)
+                    stamp::refuse("it changes what was made before it");
                     self.e.props[p.0 as usize].2 = spring.unwrap_or(Spring::QUICK);
                     p
                 }
-                None => self.e.prop_with(interned(&format!("·scroll{}", self.copies)), 0.0, spring.unwrap_or(Spring::QUICK)),
+                None => self.e.prop_with(interned(&self.counted("·scroll")), 0.0, spring.unwrap_or(Spring::QUICK)),
             };
             let bounds = Shape::Rect { center: (vw.clone() * 0.5, vh.clone() * 0.5), half_size: (vw.clone() * 0.5, vh.clone() * 0.5), radius: corner.clone() };
             self.e.paint(Instr::Clip(Some((bounds, 0.0))));
@@ -8059,7 +8165,7 @@ impl<'a> Compiler<'a> {
             if let (Some(m), false) = (spring, always) {
                 // With a spring, appearing and disappearing is a journey too.
                 self.copies += 1;
-                let v = self.e.prop_with(interned(&format!("·visible{}", self.copies)), 0.0, m);
+                let v = self.e.prop_with(interned(&self.counted("·visible")), 0.0, m);
                 self.e.behaviors.push(Behavior::Follow { prop: v, to: visible });
                 visible = v.e().clamp(0.0, 1.0);
             }
@@ -8074,12 +8180,13 @@ impl<'a> Compiler<'a> {
             let from = self.candidates.len();
             if matches!(child.head.first().map(|f| &f.kind), Some(TokenKind::Id(t)) if t == "text") {
                 self.copies += 1;
-                self.imposed_measure = Some(self.e.measured(interned(&format!("·measure{}", self.copies))));
+                self.imposed_measure = Some(self.e.measured(interned(&self.counted("·measure"))));
             }
             self.in_slot = true;
             self.last_size = None;
             let mut no_clips = 0;
-            let r = self.statement(child, &mut no_clips);
+            // A child of a `for`'s row: read once or twice, and the other rows stamped (`stamp`).
+            let r = if inside.is_none() { self.row_statement(child, &mut no_clips) } else { self.statement(child, &mut no_clips) };
             self.in_slot = false;
             self.imposed_measure = None;
             self.under.pop();
@@ -8122,7 +8229,7 @@ impl<'a> Compiler<'a> {
                     let presence = is_present.unwrap_or(Expr::K(1.0));
                     if let (Some((sep, counter)), Some(before)) = (&separator, present_so_far.clone()) {
                         self.copies += 1;
-                        let mut env = Scope { suffix: format!("#between{}", self.copies), ..Default::default() };
+                        let mut env = Scope { suffix: self.counted("#between"), ..Default::default() };
                         if let Some(v) = counter {
                             env.exprs.insert(v.clone(), Expr::K(children_read as f32));
                         }
@@ -8205,7 +8312,7 @@ impl<'a> Compiler<'a> {
         for p in &placed_items {
             keyed_at.push(p.keyed.as_ref().map(|place| {
                 self.copies += 1;
-                let at = self.e.prop_with(interned(&format!("·placed{}", self.copies)), 0.0, Spring::LIVELY);
+                let at = self.e.prop_with(interned(&self.counted("·placed")), 0.0, Spring::LIVELY);
                 keyed_places.push(place.clone());
                 keyed_lengths.push((length_of(p) + gap.clone()) * p.visible.clone());
                 at
@@ -8242,12 +8349,12 @@ impl<'a> Compiler<'a> {
             if let Some(m) = spring {
                 // The slot is a target: the child moves towards it with the stack's spring.
                 self.copies += 1;
-                let prop = self.e.prop_with(interned(&format!("·slot{}", self.copies)), 0.0, m);
+                let prop = self.e.prop_with(interned(&self.counted("·slot")), 0.0, m);
                 self.e.behaviors.push(Behavior::Follow { prop, to: along });
                 along = prop.e();
                 if let Some(a) = grid_across.take() {
                     self.copies += 1;
-                    let other = self.e.prop_with(interned(&format!("·jump{}", self.copies)), 0.0, m);
+                    let other = self.e.prop_with(interned(&self.counted("·jump")), 0.0, m);
                     self.e.behaviors.push(Behavior::Follow { prop: other, to: a });
                     grid_across = Some(other.e());
                 }
@@ -8387,7 +8494,7 @@ impl<'a> Compiler<'a> {
             PEEKED.with(|m| m.set((n.line, n.col)));
             self.current_class = if is_row { "row".to_owned() } else { "column".to_owned() };
             let name = self.declare(&local);
-            if let Some(e) = self.scopes.last_mut().map(Rc::make_mut) {
+            if let Some(e) = self.last_scope_mut() {
                 e.with_parts.insert(local.clone());
             }
             let mut under = self.under.clone();
@@ -8434,9 +8541,15 @@ impl<'a> Compiler<'a> {
                 }
                 self.scrolls.push((name.clone(), *prop, until, step.clone(), spring.unwrap_or(Spring::QUICK), grab, pinned, inertia));
             }
-            let target = match self.scopes.last_mut().map(Rc::make_mut) {
+            if self.scopes.is_empty() {
+                // (Into the scene's `let`s: noted as written, for a `for`'s row being read.)
+                for part in ["width", "height", "count", "content", "scroll"] {
+                    stamp::wrote(12, &format!("{name}.{part}"));
+                }
+            }
+            let target = match self.last_scope_mut() {
                 Some(e) => &mut e.exprs,
-                None => &mut self.lets,
+                None => &mut self.lets.0,
             };
             target.insert(format!("{name}.width"), size.0.clone());
             target.insert(format!("{name}.height"), size.1.clone());
@@ -8509,8 +8622,14 @@ impl<'a> Compiler<'a> {
                 let from = auto.clone().unwrap_or(from);
                 for k in 0..capacity {
                     let mut it = self.for_iteration(&var, &model, k, &from, keyed);
-                    if let Some(first) = &auto {
-                        it.exprs.insert("·window".to_owned(), first.clone());
+                    match &auto {
+                        Some(first) => {
+                            it.exprs.insert("·window".to_owned(), first.clone());
+                        }
+                        None => {
+                            let count = (!keyed).then(|| self.facts.get(&format!("{model}.count")).copied()).flatten();
+                            it.row_of = Some(stamp::RowOf { site: n as *const Node as usize, k, var: var.clone(), model: model.clone(), keyed, count, from: from.clone() });
+                        }
                     }
                     scope.push(Rc::new(it));
                     self.unroll(n.body.as_deref().unwrap_or(&[]).iter().collect(), scope, children)?;
@@ -9146,6 +9265,8 @@ impl<'a> Compiler<'a> {
         let id = self.e.live_text(interned(&full), "");
         self.texts.insert(full, id);
         // The right button is the windows' as well: it no longer closes the scene.
+        // (A `for`'s row that does this is read, not stamped.)
+        stamp::refuse("it changes what was made before it");
         self.e.surface_mut().right_click_quits = false;
         // How many slots there are, as a number known when loading: `let tw[win.max]`.
         self.lets.insert(format!("{name}.max"), Expr::K(max as f32));
@@ -9540,6 +9661,8 @@ impl<'a> Compiler<'a> {
             return self.unknown(c, "no model", &model, self.models.keys().collect());
         };
         if let Some(field) = key {
+            // (A `for`'s row that does this is read, not stamped.)
+            stamp::refuse("it changes what was made before it");
             let Some(m) = self.e.models.iter_mut().find(|m| m.name == model) else {
                 return c.error("`key` goes on a model's own list, not on a list inside a record");
             };
@@ -10133,6 +10256,8 @@ impl<'a> Compiler<'a> {
                 // `on press orb`, or with another button: `on press right orb`.
                 "press" => {
                     if c.button("right") {
+                        // (A `for`'s row that does this is read, not stamped.)
+                        stamp::refuse("it changes what was made before it");
                         self.e.surface_mut().right_click_quits = false;
                         Trigger::PressWith(self.zone(c)?, 1)
                     } else if c.button("middle") {

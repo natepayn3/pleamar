@@ -1,0 +1,23 @@
+// expect: ok
+// A grid of a model without `key`, stamped: its rows never read `index` while drawn, but their
+// rules do (read at the end, in each row's scope), and a component is given each record.
+scene StampGrid {
+    surface { size: 400, 300 }
+    let ink = #f5f7f5
+    event pick ->
+    model tiles max 24 { label: text; on: bool; hue: number }
+    component Tile(t) {
+        size: 60, 40
+        box hit { from: 0, 0; size: 60, 40; corner: 8; color: mix(#1d2b27, #9ed6bd, t.hue); cursor: pointer }
+        text t.label { at: 30, 20; anchor: center; size: 10; color: ink }
+        on press hit { emit pick(t.index) }
+    }
+    row grid { at: 10, 10; wrap: 5; gap: 6
+        for t in tiles {
+            group { size: 60, 40; show: t.on
+                Tile(t)
+            }
+            on press grid while t.on { emit pick(t.index + 100) }
+        }
+    }
+}

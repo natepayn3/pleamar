@@ -1,0 +1,8 @@
+// A part included inside a `for`'s row: it reads the row's record `m` and the scene's `ink`.
+part StampRow {
+    row tag { gap: 4; padding: 4; corner: 6; fill: ink 8%; show: m.flag
+        text m.title { size: 10; color: ink; lines: 1; width: 120 }
+        box mark { size: 8, 8; corner: 4; color: if(m.flag, #9ed6bd, #e86a9a) }
+    }
+    on press tag { emit opened(m.index) }
+}

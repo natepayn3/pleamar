@@ -1,0 +1,15 @@
+// expect: ok
+// Rows that read their `index` while drawn (`show: r.index < 3` folds to a number in each row):
+// they are read, not stamped, and the scene is the same.
+scene StampIndex {
+    surface { size: 300, 300 }
+    model rows max 10 { label: text }
+    column { at: 10, 10; gap: 4
+        for r in rows {
+            group { size: 200, 20; opacity: if(r.index < 3, 1, 0.5)
+                text r.label { at: 0, 10; anchor: left center; size: 11; color: #fff }
+                box { from: 150, 4; size: 12 + r.index * 2, 12; color: #9ed6bd }
+            }
+        }
+    }
+}

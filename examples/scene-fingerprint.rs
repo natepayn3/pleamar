@@ -1,7 +1,7 @@
 //! A fingerprint of everything the compiler makes of a scene: `scene-fingerprint SCENE…`.
 //! Each of the scene's lists is printed with `{:?}` and hashed; a change that must not
 //! change the compiled scene (a faster compiler, shared trees) gives the same line.
-//! It reads the scene as `--check` does, without running it.
+//! It reads the scene as `--check` does, without running it. `--no-hash` only reads them.
 use std::hash::{Hash, Hasher};
 
 fn h<T: std::fmt::Debug>(v: &T) -> u64 {
@@ -11,7 +11,9 @@ fn h<T: std::fmt::Debug>(v: &T) -> u64 {
 }
 
 fn main() {
-    for path in std::env::args().skip(1) {
+    // `--no-hash`: only read the scenes (to time reading them).
+    let hash = !std::env::args().any(|a| a == "--no-hash");
+    for path in std::env::args().skip(1).filter(|a| a != "--no-hash") {
         let scene = match pleamar::read_scene(&path) {
             Ok(s) => s,
             Err(e) => {
@@ -20,6 +22,11 @@ fn main() {
             }
         };
         let s = &scene;
+        if !hash {
+            let c = pleamar::scene_counts(s);
+            println!("{path}: read · {} props, {} instrs, {} rules, {} zones", c.0, c.1, c.2, c.3);
+            continue;
+        }
         let parts: Vec<(&str, u64)> = vec![
             ("props", h(&s.props)),
             ("instrs", h(&s.instrs)),

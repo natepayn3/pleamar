@@ -970,7 +970,8 @@ impl Expr {
     /// keys a big `let` it computes once by (`computed_once`), instead of printing it.
     pub fn same(&self, o: &Expr) -> bool {
         use Expr::*;
-        let k = |a: &Kid, b: &Kid| (*a.get()).same(&b.get());
+        // The same node (or the same leaf) is the same tree: nodes are shared, so this is most of them.
+        let k = |a: &Kid, b: &Kid| a.0 == b.0 || (*a.get()).same(&b.get());
         let f = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
         match (self, o) {
             (K(a), K(b)) => f(*a, *b),
