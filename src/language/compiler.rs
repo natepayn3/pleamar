@@ -693,6 +693,10 @@ pub struct Symbol {
 }
 
 pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path::PathBuf], strict_files: &'a [usize], libraries: &'a [Library], brought_scenes: &'a [BroughtScene], symbols: bool) -> (Result<Scene, Vec<CompileError>>, Vec<Symbol>) {
+    // The trees read are shared by their shape while it reads (see `scene::Kid`): a `for`'s
+    // rows write the same formulas once per row, and each one that reads nothing of its row
+    // is kept once.
+    let _sharing = crate::scene::share_trees();
     // Nothing left over from a compilation before this one (a reload runs on the same thread).
     LEFTOVER.with(|l| l.borrow_mut().clear());
     LEFTOVER_SAID.with(|s| s.borrow_mut().clear());

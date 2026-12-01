@@ -397,14 +397,140 @@ impl Seen {
 /// the allocator, millions of them in a big scene (Vitreus's bar: 3.6 million, some
 /// 174 MB, pleamar#153). A leaf is kept here, in the eight bytes the box's pointer
 /// took: its kind in the low three bits (a box is aligned to eight, so its are 0) and
-/// its value above them. Anything else is a box, as before.
+/// its value above them. Anything else is a node of its own (`Node`).
+///
+/// A node is shared: cloning a `Kid` counts one more holder instead of copying the
+/// tree under it (a `let` read in a hundred places, a colour, a row's formula are one
+/// tree). And while a scene is being read (`share_trees`), a node made the same as one
+/// already there —the same kind, the same children, the same numbers— is that one: a
+/// `for`'s rows, which write the same formulas over and over, keep each formula that
+/// reads nothing of the row once. A node never changes once made, so sharing it is not
+/// seen: it prints, evaluates and compares as the tree it is.
 pub struct Kid(usize);
 
-// A box's pointer, or a leaf: owned like a `Box<Expr>`, which is `Send` and `Sync`.
+// A leaf, or a counted pointer to a node that never changes: shared like an `Arc<Expr>`,
+// which is `Send` and `Sync`.
 unsafe impl Send for Kid {}
 unsafe impl Sync for Kid {}
 
-/// What a `Kid` holds: the expression in its box, or the leaf, made again (no allocation).
+/// A tree's node: its expression and how many hold it. 8 bytes more than the expression,
+/// which the allocator gave anyway (40 bytes asked for, 48 taken, as for the 32 of a box).
+struct Node {
+    holders: std::sync::atomic::AtomicUsize,
+    expr: Expr,
+}
+
+/// What makes two nodes the same, without looking further down than their children:
+/// those are already shared, so the same child is the same word (a leaf's bits or a
+/// node's address).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct NodeKey {
+    kind: u8,
+    op: u8,
+    numbers: u64,
+    kids: [usize; 3],
+}
+
+impl NodeKey {
+    /// `None` for what is not shared by its shape: a leaf (kept inline) and a `pick`, whose
+    /// options are written inline.
+    fn of(e: &Expr) -> Option<NodeKey> {
+        use Expr::*;
+        let w = |k: &Kid| k.0;
+        let key = |kind: u8, op: u8, numbers: u64, kids: [usize; 3]| Some(NodeKey { kind, op, numbers, kids });
+        match e {
+            K(_) | P(_) | H(_) | Vel(_) | Letter(_) | Payload | Pick(..) => None,
+            Add(a, b) => key(4, 0, 0, [w(a), w(b), 0]),
+            Sub(a, b) => key(5, 0, 0, [w(a), w(b), 0]),
+            Mul(a, b) => key(6, 0, 0, [w(a), w(b), 0]),
+            Div(a, b) => key(7, 0, 0, [w(a), w(b), 0]),
+            Min(a, b) => key(8, 0, 0, [w(a), w(b), 0]),
+            Max(a, b) => key(9, 0, 0, [w(a), w(b), 0]),
+            Abs(a) => key(10, 0, 0, [w(a), 0, 0]),
+            Floor(a) => key(11, 0, 0, [w(a), 0, 0]),
+            Sin(a) => key(12, 0, 0, [w(a), 0, 0]),
+            Cos(a) => key(13, 0, 0, [w(a), 0, 0]),
+            Ceil(a) => key(14, 0, 0, [w(a), 0, 0]),
+            Smoothstep(a, b, x) => key(15, 0, ((a.to_bits() as u64) << 32) | b.to_bits() as u64, [w(x), 0, 0]),
+            Mix(a, b, t) => key(16, 0, 0, [w(a), w(b), w(t)]),
+            Gt(a, b) => key(17, 0, 0, [w(a), w(b), 0]),
+            And(a, b) => key(18, 0, 0, [w(a), w(b), 0]),
+            Or(a, b) => key(19, 0, 0, [w(a), w(b), 0]),
+            Not(a) => key(20, 0, 0, [w(a), 0, 0]),
+            Un(u, a) => key(21, *u as u8, 0, [w(a), 0, 0]),
+            Bin(u, a, b) => key(22, *u as u8, 0, [w(a), w(b), 0]),
+        }
+    }
+}
+
+/// Hashes a `NodeKey` (already a handful of words) the way rustc's maps do.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+type NodeTable = std::collections::HashMap<NodeKey, usize, std::hash::BuildHasherDefault<KeyHasher>>;
+
+thread_local! {
+    /// While a scene is read on this thread: its nodes by what they are, and how many
+    /// readings are under way (an imported scene is read inside the one that imports it).
+    /// The table holds no node: a node gone takes itself out of it.
+    static SHARED: std::cell::RefCell<(usize, NodeTable)> = std::cell::RefCell::new((0, NodeTable::default()));
+}
+
+/// While it lives, the nodes made on this thread are shared by their shape (see `Kid`).
+/// The compiler holds one for as long as it reads a scene.
+pub struct SharingTrees(());
+
+pub fn share_trees() -> SharingTrees {
+    SHARED.with(|t| t.borrow_mut().0 += 1);
+    SharingTrees(())
+}
+
+impl Drop for SharingTrees {
+    fn drop(&mut self) {
+        let _ = SHARED.try_with(|t| {
+            let mut t = t.borrow_mut();
+            t.0 -= 1;
+            if t.0 == 0 {
+                // What was read keeps its nodes; the table that found them goes.
+                t.1 = NodeTable::default();
+            }
+        });
+    }
+}
+
+/// A shared node that was just let go by its last holder: out of the table, if it is there.
+fn forget_shared(node: usize) {
+    // SAFETY: the node is alive: its last holder is letting go of it, after this.
+    let Some(key) = NodeKey::of(unsafe { &(*(node as *const Node)).expr }) else { return };
+    let _ = SHARED.try_with(|t| {
+        let mut t = t.borrow_mut();
+        if t.0 > 0 && t.1.get(&key) == Some(&node) {
+            t.1.remove(&key);
+        }
+    });
+}
+
+/// What a `Kid` holds: the expression in its node, or the leaf, made again (no allocation).
 pub enum KidRef<'a> {
     Tree(&'a Expr),
     Leaf(Expr),
@@ -429,7 +555,8 @@ impl Kid {
     const PAYLOAD: usize = 6;
     const TAG: usize = 7;
 
-    /// A leaf in place; anything else in a box.
+    /// A leaf in place; anything else in a node (the one already made like it, while a
+    /// scene is read).
     pub fn new(e: Expr) -> Kid {
         #[cfg(target_pointer_width = "64")]
         {
@@ -444,7 +571,40 @@ impl Kid {
                 _ => {}
             }
         }
-        Kid(Box::into_raw(Box::new(e)) as usize)
+        let Some(key) = NodeKey::of(&e) else { return Self::node(e) };
+        // Looked for and noted with the table borrowed, and nothing let go meanwhile: letting
+        // go of a node may take it out of the table.
+        let found = SHARED.try_with(|t| {
+            let t = t.borrow();
+            if t.0 == 0 {
+                return None;
+            }
+            let node = *t.1.get(&key)?;
+            // SAFETY: a node in the table is alive (a node gone takes itself out first).
+            unsafe { &*(node as *const Node) }.holders.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(node)
+        });
+        match found {
+            Ok(Some(node)) => {
+                drop(e);
+                Kid(node)
+            }
+            Ok(None) => {
+                let kid = Self::node(e);
+                let _ = SHARED.try_with(|t| {
+                    let mut t = t.borrow_mut();
+                    if t.0 > 0 {
+                        t.1.insert(key, kid.0);
+                    }
+                });
+                kid
+            }
+            Err(_) => Self::node(e),
+        }
+    }
+
+    fn node(e: Expr) -> Kid {
+        Kid(Box::into_raw(Box::new(Node { holders: std::sync::atomic::AtomicUsize::new(1), expr: e })) as usize)
     }
 
     fn tag(&self) -> usize {
@@ -455,8 +615,8 @@ impl Kid {
     pub fn get(&self) -> KidRef<'_> {
         let value = (self.0 >> 8) as u32;
         match self.tag() {
-            // SAFETY: tag 0 is the pointer `new` took from a box, alive as long as `self`.
-            0 => KidRef::Tree(unsafe { &*(self.0 as *const Expr) }),
+            // SAFETY: tag 0 is a node, alive while `self` holds it.
+            0 => KidRef::Tree(unsafe { &(*(self.0 as *const Node)).expr }),
             Self::K => KidRef::Leaf(Expr::K(f32::from_bits(value))),
             Self::P => KidRef::Leaf(Expr::P(PropId(value))),
             Self::H => KidRef::Leaf(Expr::H(FactId(value))),
@@ -466,12 +626,24 @@ impl Kid {
         }
     }
 
-    /// The expression, taken out.
+    /// The expression, taken out: the node's own if this was its only holder, a copy
+    /// (its children shared) if not.
     pub fn into_expr(self) -> Expr {
         let e = match self.get() {
             KidRef::Leaf(e) => e,
-            // SAFETY: as in `get`; `self` is forgotten below, so the box is freed once, here.
-            KidRef::Tree(_) => *unsafe { Box::from_raw(self.0 as *mut Expr) },
+            KidRef::Tree(e) => {
+                // SAFETY: as in `get`.
+                let node = unsafe { &*(self.0 as *const Node) };
+                if node.holders.load(std::sync::atomic::Ordering::Acquire) != 1 {
+                    // `self` is let go below, as one holder less.
+                    return e.clone();
+                }
+                forget_shared(self.0);
+                // SAFETY: the only holder: the node is freed once, here (`self` is forgotten below).
+                let node = unsafe { Box::from_raw(self.0 as *mut Node) };
+                std::mem::forget(self);
+                return node.expr;
+            }
         };
         std::mem::forget(self);
         e
@@ -506,18 +678,25 @@ impl Kid {
 impl Drop for Kid {
     fn drop(&mut self) {
         if self.tag() == 0 {
-            // SAFETY: the box `new` made, freed once.
-            drop(unsafe { Box::from_raw(self.0 as *mut Expr) });
+            // SAFETY: a node, alive while `self` holds it.
+            let node = unsafe { &*(self.0 as *const Node) };
+            if node.holders.fetch_sub(1, std::sync::atomic::Ordering::Release) == 1 {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                forget_shared(self.0);
+                // SAFETY: the last holder: freed once, here.
+                drop(unsafe { Box::from_raw(self.0 as *mut Node) });
+            }
         }
     }
 }
 
 impl Clone for Kid {
     fn clone(&self) -> Kid {
-        match self.get() {
-            KidRef::Tree(e) => Kid(Box::into_raw(Box::new(e.clone())) as usize),
-            KidRef::Leaf(_) => Kid(self.0),
+        if self.tag() == 0 {
+            // SAFETY: a node, alive while `self` holds it.
+            unsafe { &*(self.0 as *const Node) }.holders.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        Kid(self.0)
     }
 }
 
