@@ -1,0 +1,8 @@
+// `input.idle` paces a surface (render.rs, `IdlePaced`): `main` reads it itself, `side` through a
+// `let`, `other` not at all.
+scene InputIdle {
+    surface { size: 300, 120; kind: window; title: "input idle"; rate: 240, 30 while input.idle > 2 }
+    fact asleep = false
+    let calm = input.idle > 5
+    box a { from: 20, 40; size: 40, 40; color: #888888 }
+}

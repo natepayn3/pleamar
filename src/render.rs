@@ -601,6 +601,8 @@ pub fn run(
     let mut owed: Vec<u32> = Vec::new();
     let mut missed_notices = 0u32;
     let mut held_back: Vec<ToRender> = Vec::new();
+    // Whether a surface's `rate:` slows down while nobody touches the scene (see `IdlePaced`).
+    let mut idle_paced = IdlePaced::default();
     let mut atlas_stale = false;
     let mut first_frame = true;
     let mut texts: Vec<String> = Vec::new();
@@ -717,6 +719,10 @@ pub fn run(
     let mut last = crate::clock::now();
     let mut resting = false;
     let mut next_appointment: Option<Instant> = None;
+    // The scene's `time`, read by what is drawn only in steps (`floor(time * 12)`), rested
+    // till its next step: from when (the `seen` of the round that rested). The next round
+    // moves it on by all that went by, not by a refresh as anything else that turns.
+    let mut clock_owed: Option<Instant> = None;
     let mut period_ms = 16.7f32;
     let mut last_presented = crate::clock::now();
     // When the compositor last showed a frame of the sheet that sets the
@@ -3093,6 +3099,13 @@ pub fn run(
             last = seen.checked_sub(step).unwrap_or(last);
         }
         let dt = (seen - last).as_secs_f32();
+        let clock_dt = clock_owed.take().map_or(dt, |from| (seen - from).as_secs_f32().max(dt));
+        // `input.idle`: the seconds since the person last moved the mouse over the scene,
+        // pressed, scrolled or typed in it (anywhere, in a scene that names `cursor.x`, as
+        // for `on idle`). Worked out in every round that happens; it is no reason for one.
+        if let Some(k) = names.fact(&scene, "input.idle") {
+            facts[k] = now.saturating_duration_since(last_activity).as_secs_f32();
+        }
         if debug_seen() {
             eprintln!("seen   · made {:.3} · for {:.3} · dt {:.2} ms", ms_since_epoch(now), ms_since_epoch(seen), dt * 1000.0);
         }
@@ -4731,6 +4744,10 @@ pub fn run(
         // one—: it keeps the scene going only if something sees it, which is known once
         // the drawing has been put together (below, see `Onlookers`).
         let mut moved_by: Vec<(PropId, &'static str)> = Vec::new();
+        // How fast the scene's `time` turns (1 a second, 0 with reduced motion), and whether the
+        // drawing read it this round only in steps (see `clock_owed`).
+        let mut clock_speed = 0.0f32;
+        let mut clock_stepped = false;
         follows.begin(&scene.behaviors);
         readers.look(1, &scene.behaviors, &facts, &props, &absent_behaviors);
         for &k in &awake.all {
@@ -4882,6 +4899,12 @@ pub fn run(
                     // together: a rule that sends it back to 0 midway is obeyed,
                     // and it goes on turning from there.
                     let a = &mut props[prop.0 as usize];
+                    let dt = if scene.clock == Some(*prop) {
+                        clock_speed = v;
+                        clock_dt
+                    } else {
+                        dt
+                    };
                     a.x += v * dt;
                     a.target += v * dt;
                     if v.abs() > 1e-4 {
@@ -5485,6 +5508,7 @@ pub fn run(
             if reader_on && !draw.collect_texts {
                 reader_dirty = true;
             }
+            compose_seen.watch_clock(scene.clock.map(|p| p.0));
             compose_seen.reset(facts.len(), props.len());
             let covers = |v: &crate::gpu::View| covers_its_monitor(&scene, v);
             draw.screen_edges = sheets.iter().any(|s| s.open) && sheets.iter().filter(|s| s.open).all(|s| covers(&s.view));
@@ -5513,6 +5537,7 @@ pub fn run(
             }
             // With stretches copied: put together whole again, and compared.
             if check_shortcuts && draw.copied.0 > 0 {
+                compose_seen.watch_clock(scene.clock.map(|p| p.0));
                 compose_seen.reset(facts.len(), props.len());
                 if let Some(diff) = draw.check_copy(|d| d.compose(to_paint, Ctx { seen: Some(&compose_seen), ..c }, &texts, &mut letters, view.clone(), size, op.hud)) {
                     eprintln!("check  · stretches copied from the frame before are not what putting it together gives: {diff}");
@@ -5704,9 +5729,24 @@ pub fn run(
         // together read it, something outside the drawing names it, or it feeds one of those.
         onlookers.begin(&scene);
         let mut unseen_moving = 0;
+        let (clock_steady, clock_next) = compose_seen.clock_reads();
         for (p, what) in moved_by.drain(..) {
             if alive && !timing {
                 break;
+            }
+            // The scene's `time`, read by the drawing only in steps (a sticker's `cell:
+            // floor(time * 12)`) and by nothing else: no round until the next step, which is
+            // an appointment. Twelve rounds a second for it, not the monitor's 165.
+            if scene.clock == Some(p) && !clock_steady && clock_speed > 0.0 && compose_seen.read_prop(p.0 as usize) == Some(true) && !onlookers.seen_besides_drawing(p.0, &compose_seen) {
+                clock_stepped = true;
+                if clock_next.is_finite() {
+                    let left = ((clock_next - props[p.0 as usize].x) / clock_speed).clamp(0.0, 3600.0);
+                    appointments.push(seen + Duration::from_secs_f32(left));
+                    if timing && !alive_by.iter().any(|w| w.starts_with("(not for)")) {
+                        alive_by.push("(not for) time, read only in steps: woken at each".to_owned());
+                    }
+                }
+                continue;
             }
             if onlookers.seen(p.0, &compose_seen) {
                 alive = true;
@@ -6313,6 +6353,34 @@ pub fn run(
                                 Err(RecvTimeoutError::Disconnected) => return,
                             }
                         }
+                    } else if slowed && idle_paced.get(&scene, &mut names) {
+                        // Slowed because nobody touches it (`rate: 165, 30 while input.idle > 2`):
+                        // the first touch does not wait out the slow step. This round's frame goes
+                        // now, and the next one, which hears it, at the full pace.
+                        loop {
+                            let left = next_frame.saturating_duration_since(crate::clock::now());
+                            if left.is_zero() {
+                                next_frame += period;
+                                break;
+                            }
+                            match rx.recv_timeout(left) {
+                                Ok(m) if touches(&m) => {
+                                    held_back.push(m);
+                                    next_frame = crate::clock::now();
+                                    break;
+                                }
+                                Ok(ToRender::Frame(k)) => {
+                                    frame_ready |= frame_requested == Some(k);
+                                    if !seen_again.contains(&k) {
+                                        seen_again.push(k);
+                                    }
+                                    in_flight.retain(|f| f.0 != k);
+                                }
+                                Ok(m) => held_back.push(m),
+                                Err(RecvTimeoutError::Timeout) => {}
+                                Err(RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
                     } else {
                         std::thread::sleep(next_frame - right_now);
                         next_frame += period;
@@ -6382,11 +6450,41 @@ pub fn run(
                     }
                 }
             } else {
-                let minimum = Duration::from_secs_f32(period_ms * 0.8 / 1000.0);
+                let mut minimum = Duration::from_secs_f32(period_ms * 0.8 / 1000.0);
+                // A `rate:` below the screen's holds here too: with queued vsync the screen gave
+                // the step and a scene's own `rate:` was never heard (a window at `rate: 30` went
+                // at the monitor's pace). A little short of it, so the present that follows lands
+                // on the refresh it is due at.
+                let slowed = rate_now > 0 && 1000.0 / rate_now as f32 > period_ms * 1.05;
+                if slowed {
+                    minimum = minimum.max(Duration::from_secs_f64(0.95 / rate_now as f64));
+                }
                 let since = right_now - last_presented;
                 if since < minimum {
-                    std::thread::sleep(minimum - since);
-                    paced += minimum - since;
+                    let until = right_now + (minimum - since);
+                    if slowed && idle_paced.get(&scene, &mut names) {
+                        // As with a mailbox: the first touch does not wait out the slow step.
+                        loop {
+                            let left = until.saturating_duration_since(crate::clock::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            match rx.recv_timeout(left) {
+                                Ok(m) => {
+                                    let touched = touches(&m);
+                                    held_back.push(m);
+                                    if touched {
+                                        break;
+                                    }
+                                }
+                                Err(RecvTimeoutError::Timeout) => {}
+                                Err(RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
+                    } else {
+                        std::thread::sleep(minimum - since);
+                    }
+                    paced += crate::clock::since(right_now);
                 }
             }
         }
@@ -7085,6 +7183,9 @@ pub fn run(
         {
             for a in &mut props {
                 a.settle();
+            }
+            if clock_stepped {
+                clock_owed = Some(seen);
             }
             cycle.close();
             next_appointment = appointments.iter().min().copied();
@@ -8792,8 +8893,19 @@ impl Onlookers {
     /// Whether something sees that property: the drawing read it (`drawn`), something
     /// outside the drawing names it, or it feeds one of those through the behaviors.
     fn seen(&mut self, prop: u32, drawn: &crate::scene::Seen) -> bool {
+        self.seen_by(prop, drawn, true)
+    }
+
+    /// Whether something but the drawing's own reads of it sees that property: something
+    /// outside the drawing names it, or it feeds something seen. The scene's `time` read by
+    /// the drawing only in steps (`floor(time * 12)`) is seen only when a step comes.
+    fn seen_besides_drawing(&mut self, prop: u32, drawn: &crate::scene::Seen) -> bool {
+        self.seen_by(prop, drawn, false)
+    }
+
+    fn seen_by(&mut self, prop: u32, drawn: &crate::scene::Seen, own_drawn: bool) -> bool {
         let Onlookers { outside, starts, feeds, answers, walked, stack, .. } = self;
-        if let Some(a) = answers.get(&prop) {
+        if let Some(a) = answers.get(&prop).filter(|_| own_drawn) {
             return *a;
         }
         // Not worked out for this scene's properties, or a drawing put together for fewer: seen.
@@ -8806,7 +8918,8 @@ impl Onlookers {
             walked.insert(prop);
             while let Some(p) = stack.pop() {
                 let known = if p == prop { None } else { answers.get(&p).copied() };
-                if known == Some(true) || outside[p as usize] || drawn.read_prop(p as usize).unwrap_or(true) {
+                let drawn_here = (own_drawn || p != prop) && drawn.read_prop(p as usize).unwrap_or(true);
+                if known == Some(true) || outside[p as usize] || drawn_here {
                     answer = true;
                     break;
                 }
@@ -8826,7 +8939,9 @@ impl Onlookers {
                 }
             }
         }
-        answers.insert(prop, answer);
+        if own_drawn {
+            answers.insert(prop, answer);
+        }
         answer
     }
 }
@@ -9791,11 +9906,87 @@ fn cursor_place(scene: &Scene, s: &Sheet, p: (f32, f32)) -> (crate::platform::Cu
     }
 }
 
+/// What the person does to the scene: it sets `input.idle` back to 0.
+fn touches(m: &ToRender) -> bool {
+    matches!(
+        m,
+        ToRender::Pointer(_) | ToRender::PointerOn(..) | ToRender::Button(..) | ToRender::AgentButton(..) | ToRender::Wheel(_) | ToRender::WheelX(_) | ToRender::Scroll { .. } | ToRender::Pinch(_) | ToRender::Key(..) | ToRender::Ime(_) | ToRender::Cursor(..)
+    )
+}
+
+/// Whether some surface's `rate: … while …` reads `input.idle`, itself or through a `let`
+/// made from it (`let calm = input.idle > 2`): then a touch while it goes slowly does not
+/// wait out the slow step. Worked out once for each scene.
+#[derive(Default)]
+struct IdlePaced {
+    of: (usize, usize, usize, usize),
+    reads: bool,
+}
+
+impl IdlePaced {
+    fn get(&mut self, scene: &Scene, names: &mut NameIndex) -> bool {
+        let of = (scene.surfaces.as_ptr() as usize, scene.surfaces.len(), scene.behaviors.as_ptr() as usize, scene.behaviors.len());
+        if of != self.of {
+            self.of = of;
+            self.reads = names.fact(scene, "input.idle").is_some_and(|idle| {
+                let idle = idle as u32;
+                let lets: Vec<u32> = scene.behaviors.iter().filter_map(|b| match b {
+                    Behavior::Bind { prop, to } if to.reads(|f| f.0 == idle) => Some(prop.0),
+                    _ => None,
+                }).collect();
+                scene.surfaces.iter().flat_map(|s| &s.rate_while).any(|(_, e)| {
+                    let (mut props, mut facts) = (Vec::new(), Vec::new());
+                    e.inputs(&mut props, &mut facts);
+                    facts.contains(&idle) || props.iter().any(|p| lets.contains(p))
+                })
+            });
+        }
+        self.reads
+    }
+}
+
 /// A surface's pace now: the first lower `rate:` whose condition holds, from the
 /// busiest down (`rate: 60, 20 while asleep, 5 while away`), or its `rate:`; 0 is
 /// the monitor's own.
 fn surface_rate(s: &crate::scene::Surface, c: Ctx) -> u32 {
     s.rate_while.iter().find(|(_, when)| when.is_true(c)).map_or(s.max_fps, |(low, _)| *low)
+}
+
+#[cfg(test)]
+mod idle_pace_tests {
+    use super::*;
+
+    fn scene(name: &str) -> Scene {
+        crate::language::read_file(&format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().0
+    }
+
+    #[test]
+    fn a_rate_that_reads_input_idle_is_known_and_paced_by_it() {
+        let mut names = NameIndex::default();
+        for (file, reads) in [("input-idle.plm", true), ("input-idle-let.plm", true), ("input-idle-not.plm", false)] {
+            let scene = scene(file);
+            assert_eq!(IdlePaced::default().get(&scene, &mut names), reads, "{file}");
+        }
+        // The rate goes down while nobody touches it, and back up at once.
+        let scene = scene("input-idle.plm");
+        let idle = names.fact(&scene, "input.idle").expect("input.idle is always there");
+        let props: Vec<Animated> = scene.props.iter().map(|(_, x, s)| Animated::at(*x, *s)).collect();
+        let mut facts: Vec<f32> = scene.facts.iter().map(|f| f.1).collect();
+        let rate = |facts: &[f32]| surface_rate(&scene.surfaces[0], Ctx { props: &props, facts, seen: None });
+        assert_eq!(rate(&facts), 240);
+        facts[idle] = 2.5;
+        assert_eq!(rate(&facts), 30);
+        facts[idle] = 0.0;
+        assert_eq!(rate(&facts), 240);
+    }
+
+    #[test]
+    fn what_the_person_does_touches_and_the_rest_does_not() {
+        assert!(touches(&ToRender::Pointer(Some((1.0, 2.0)))));
+        assert!(touches(&ToRender::Wheel(1.0)));
+        assert!(!touches(&ToRender::Wake));
+        assert!(!touches(&ToRender::FrameSeen));
+    }
 }
 
 #[cfg(test)]

@@ -402,7 +402,7 @@ pub struct Library {
 }
 
 /// The facts every scene has, which the render sets.
-const ALWAYS: [&str; 31] = ["screen.width", "screen.height", "screen.index", "monitor.width", "monitor.height", "pointer.x", "pointer.y", "cursor.x", "cursor.y", "local.x", "local.y", "drag.dx", "drag.dy", "wheel", "wheel.x", "wheel.y", "pinch.scale", "key.ctrl", "key.shift", "key.alt", "key.super", "lock.held", "drag.over", "motion.reduced", "color.scheme", "self.maximized", "self.fullscreen", "self.active", "self.can_minimize", "self.can_maximize", "self.can_fullscreen"];
+const ALWAYS: [&str; 32] = ["screen.width", "screen.height", "screen.index", "monitor.width", "monitor.height", "pointer.x", "pointer.y", "cursor.x", "cursor.y", "local.x", "local.y", "drag.dx", "drag.dy", "wheel", "wheel.x", "wheel.y", "pinch.scale", "key.ctrl", "key.shift", "key.alt", "key.super", "lock.held", "drag.over", "motion.reduced", "color.scheme", "self.maximized", "self.fullscreen", "self.active", "self.can_minimize", "self.can_maximize", "self.can_fullscreen", "input.idle"];
 /// Of those, the ones worth 1 until someone says otherwise: the scene's own window is taken as
 /// having the keyboard, and as one the compositor can put away, maximize and put in full screen,
 /// until the compositor says (as a Wayland client does when it is not told: xdg-shell before 5).
@@ -812,6 +812,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
     // `motion.reduced` (1: the system asks for less motion) and `color.scheme`
     // (0 no preference, 1 dark, 2 light): what the system says, or what is said
     // to the scene; the first, with `--reduced-motion`, settles every spring.
+    // `input.idle`: the seconds since the person last touched the scene (for a `rate: … while`).
     for n in ALWAYS {
         let h = o.e.fact(n, if ALWAYS_ONE.contains(&n) { 1.0 } else { 0.0 });
         o.facts.insert(n.into(), h);
@@ -6174,6 +6175,7 @@ impl<'a> Compiler<'a> {
         let p = self.e.prop("time", 0.0);
         self.props.insert("time".into(), p);
         self.e.shader_clock = Some(p);
+        self.e.clock = Some(p);
         self.e.behaviors.push(Behavior::Advance { prop: p, per_second: Expr::K(1.0) });
         p
     }

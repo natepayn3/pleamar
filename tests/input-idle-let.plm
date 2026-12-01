@@ -1,0 +1,5 @@
+scene InputIdleLet {
+    surface { size: 300, 120; kind: window; title: "input idle"; rate: 240, 30 while calm }
+    let calm = input.idle > 5
+    box a { from: 20, 40; size: 40, 40; color: #888888 }
+}

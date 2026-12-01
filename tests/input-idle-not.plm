@@ -1,0 +1,5 @@
+scene InputIdleNot {
+    surface { size: 300, 120; kind: window; title: "input idle"; rate: 240, 30 while asleep }
+    fact asleep = false
+    box a { from: 20, 40; size: 40, 40; color: #888888 }
+}

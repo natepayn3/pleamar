@@ -280,6 +280,12 @@ pub struct Seen {
     /// too, in order: facts with `SEEN_FACT` on.
     logging: std::cell::Cell<bool>,
     log: std::cell::RefCell<Vec<u32>>,
+    /// The scene's `time` (its property), when whoever keeps this wants its reads told apart
+    /// (`watch_clock`): read as it is (`clock_steady`), or only through a `floor(time * k)`, which
+    /// changes in steps (`clock_next`, the soonest value of `time` at which one of them changes).
+    clock: Option<u32>,
+    clock_steady: std::cell::Cell<bool>,
+    clock_next: std::cell::Cell<f32>,
 }
 
 /// In `Seen`'s log, what is a fact and not a property.
@@ -296,6 +302,43 @@ impl Seen {
         self.facts.resize(facts.div_ceil(64), std::cell::Cell::new(0));
         self.props.clear();
         self.props.resize(props.div_ceil(64), std::cell::Cell::new(0));
+        self.clock_steady.set(false);
+        self.clock_next.set(f32::INFINITY);
+    }
+    /// Its reads of that property (the scene's `time`) told apart from here on: as it is, or
+    /// only in steps (see `Expr::eval`'s `Floor`). `None`: like any other.
+    pub fn watch_clock(&mut self, clock: Option<u32>) {
+        self.clock = clock;
+        self.clock_steady.set(false);
+        self.clock_next.set(f32::INFINITY);
+    }
+    /// The property it tells apart, if any.
+    #[inline]
+    pub fn clock(&self) -> Option<u32> {
+        self.clock
+    }
+    /// How the clock was read since the last `reset`: whether as it is, anywhere (then it
+    /// is seen moving all the time), and the soonest value of it at which something read
+    /// only in steps changes (infinite if nothing was).
+    pub fn clock_reads(&self) -> (bool, f32) {
+        (self.clock_steady.get(), self.clock_next.get())
+    }
+    /// The clock read through a `floor`: it is read, as any property, and what was read
+    /// changes when the clock gets to `next`.
+    #[inline]
+    pub fn clock_step(&self, k: usize, next: f32) {
+        if let Some(w) = self.props.get(k >> 6) {
+            w.set(w.get() | 1 << (k & 63));
+        }
+        if self.logging.get() {
+            self.log.borrow_mut().push(k as u32);
+        }
+        // (A NaN is no step: read as it is, to be safe.)
+        if next.is_nan() {
+            self.clock_steady.set(true);
+        } else if next < self.clock_next.get() {
+            self.clock_next.set(next);
+        }
     }
     #[inline]
     pub fn fact(&self, k: usize) {
@@ -310,6 +353,9 @@ impl Seen {
     pub fn prop(&self, k: usize) {
         if let Some(w) = self.props.get(k >> 6) {
             w.set(w.get() | 1 << (k & 63));
+        }
+        if self.clock == Some(k as u32) {
+            self.clock_steady.set(true);
         }
         if self.logging.get() {
             self.log.borrow_mut().push(k as u32);
@@ -1042,6 +1088,49 @@ impl Expr {
     }
 }
 
+/// `floor(time * k)`, `floor(k * time)`, `floor(time / k)` or `floor(time)` with the scene's
+/// clock (`Seen::watch_clock`): worked out as any `floor`, and the clock noted as read in steps,
+/// with the value of it at which this one changes (`Seen::clock_step`). A sticker's
+/// `cell: floor(time * 12)` changes twelve times a second, whatever the monitor gives: the
+/// render need not go round more often than that for it. `None` if it is not one of those:
+/// then it is worked out as usual (and the clock, if read in it, is read as it is).
+fn clock_floor(inside: &Kid, clock: u32, c: Ctx, s: &Seen) -> Option<f32> {
+    let is_clock = |k: &Kid| matches!(*k.get(), Expr::P(p) if p.0 == clock);
+    let t = c.props.get(clock as usize)?.x;
+    // What is floored, as `eval` gives it (the same operations in the same order), and how
+    // fast it goes with the clock.
+    let (value, per) = match &*inside.get() {
+        Expr::P(p) if p.0 == clock => (t, 1.0),
+        Expr::Mul(a, b) if is_clock(a) => {
+            let k = b.eval(c);
+            (t * k, k)
+        }
+        Expr::Mul(a, b) if is_clock(b) => {
+            let k = a.eval(c);
+            (k * t, k)
+        }
+        Expr::Div(a, b) if is_clock(a) => {
+            let d = b.eval(c);
+            (t / d, 1.0 / d)
+        }
+        _ => return None,
+    };
+    let floor = value.floor();
+    // The clock goes forwards: going up, the next whole number; going down, below this one.
+    // A little after it, so that the round that wakes for it finds it already changed.
+    let next = if per > 0.0 && per.is_finite() {
+        (floor + 1.0) / per
+    } else if per < 0.0 && per.is_finite() {
+        floor / per
+    } else if per == 0.0 {
+        f32::INFINITY
+    } else {
+        f32::NAN
+    };
+    s.clock_step(clock as usize, next + 1e-4 + next.abs() * 1e-6);
+    Some(floor)
+}
+
 impl Expr {
     pub fn eval(&self, c: Ctx) -> f32 {
         use Expr::*;
@@ -1072,7 +1161,10 @@ impl Expr {
             Min(a, b) => a.eval(c).min(b.eval(c)),
             Max(a, b) => a.eval(c).max(b.eval(c)),
             Abs(a) => a.eval(c).abs(),
-            Floor(a) => a.eval(c).floor(),
+            Floor(a) => match c.seen.and_then(|s| Some((s, s.clock()?))) {
+                Some((s, clock)) => clock_floor(a, clock, c, s).unwrap_or_else(|| a.eval(c).floor()),
+                None => a.eval(c).floor(),
+            },
             Sin(a) => a.eval(c).to_radians().sin(),
             Cos(a) => a.eval(c).to_radians().cos(),
             Ceil(a) => a.eval(c).ceil(),
@@ -2932,6 +3024,10 @@ pub struct Scene {
     /// The scene's `time`, when only its shaders read it: it stands still
     /// while none of them is drawn, so the scene can rest.
     pub shader_clock: Option<PropId>,
+    /// The scene's `time`, if it names it (whoever reads it): the render tells a
+    /// `floor(time * 12)` apart from a `sin(time)`, and goes round for the first only
+    /// when it changes (`Seen::watch_clock`).
+    pub clock: Option<PropId>,
     /// The `for`s over a big model that made only the rows their list has reached
     /// (`language::rows`): when one goes past them, the scene is read again with more.
     pub rows: Rows,
@@ -3819,6 +3915,53 @@ mod tests {
 
     fn animated(props: &[f32]) -> Vec<Animated> {
         props.iter().map(|&x| Animated { x, v: 0.0, target: x, spring: Spring::LIVELY }).collect()
+    }
+
+    #[test]
+    fn the_clock_read_in_steps_says_when_it_changes_and_read_as_it_is_says_so() {
+        let k = |e: Expr| Kid::new(e);
+        let time = || Expr::P(PropId(0));
+        // time = 1.23 s, a strip at `fps` = 10 (prop 1).
+        let props = animated(&[1.23, 10.0]);
+        let still = animated(&[1.23, 0.0]);
+        let mut seen = Seen::default();
+        seen.watch_clock(Some(0));
+        seen.reset(1, 2);
+        {
+            let c = Ctx { props: &props, facts: &[0.0], seen: Some(&seen) };
+            // `mod(floor(time * fps), 4)`: 12 → 0, and it changes at 1.3 s.
+            let cell = Expr::Bin(Bin::Mod, k(Expr::Floor(k(Expr::Mul(k(time()), k(Expr::P(PropId(1))))))), k(Expr::K(4.0)));
+            assert_eq!(cell.eval(c), 0.0);
+            let (steady, next) = seen.clock_reads();
+            assert!(!steady);
+            assert!((next - 1.3).abs() < 1e-3, "{next}");
+            // Read, as any property: what was drawn from it is put together again when it moves.
+            assert_eq!(seen.read_prop(0), Some(true));
+            assert_eq!(seen.read_prop(1), Some(true));
+            // `floor(4 * time)`, `floor(time / 0.5)`, `floor(time)`: the soonest wins (1.25).
+            assert_eq!(Expr::Floor(k(Expr::Mul(k(Expr::K(4.0)), k(time())))).eval(c), 4.0);
+            assert_eq!(Expr::Floor(k(Expr::Div(k(time()), k(Expr::K(0.5))))).eval(c), 2.0);
+            assert_eq!(Expr::Floor(k(time())).eval(c), 1.0);
+            let (steady, next) = seen.clock_reads();
+            assert!(!steady && (next - 1.25).abs() < 1e-3, "{next}");
+        }
+        // A step of nothing (fps 0) never changes.
+        seen.reset(1, 2);
+        Expr::Floor(k(Expr::Mul(k(time()), k(Expr::P(PropId(1)))))).eval(Ctx { props: &still, facts: &[0.0], seen: Some(&seen) });
+        assert_eq!(seen.clock_reads(), (false, f32::INFINITY));
+        // `sin(time)` anywhere, or `floor(time * time)`: read as it is.
+        Expr::Sin(k(time())).eval(Ctx { props: &props, facts: &[0.0], seen: Some(&seen) });
+        assert!(seen.clock_reads().0);
+        seen.reset(1, 2);
+        Expr::Floor(k(Expr::Mul(k(time()), k(time())))).eval(Ctx { props: &props, facts: &[0.0], seen: Some(&seen) });
+        assert!(seen.clock_reads().0);
+        // Not watched (any other `Seen`): a `floor` like any other, the clock read as it is.
+        let mut plain = Seen::default();
+        plain.reset(1, 2);
+        let c = Ctx { props: &props, facts: &[0.0], seen: Some(&plain) };
+        assert_eq!(Expr::Floor(k(Expr::Mul(k(time()), k(Expr::K(10.0))))).eval(c), 12.0);
+        assert_eq!(plain.clock_reads(), (false, f32::INFINITY));
+        assert_eq!(plain.read_prop(0), Some(true));
     }
 
     #[test]

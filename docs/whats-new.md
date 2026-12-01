@@ -2,6 +2,14 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **perf: a scene left alone can go slower, and a strip moves at its own pace.**
+  `input.idle` is the seconds since the person last touched the scene, read as
+  a fact and never a reason for a round: `rate: 165, 30 while input.idle > 2`
+  paints at the monitor's pace while it is used and at 30 while nobody touches
+  it, and the first touch brings the full pace back in that very frame. And a
+  `time` that the drawing reads only through `floor(time * k)` —a sticker's
+  `cell: floor(time * 12)`— wakes the scene only when that changes: 12 rounds a
+  second for it, not one per refresh.
 - **Language 0.13 (exp2): a window drawn bigger, letters and all.**
   `surface { …; zoom: ui_zoom }` draws everything on a surface that many times
   bigger —layout, letters laid out again sharp at their size, pictures, where
