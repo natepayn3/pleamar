@@ -518,6 +518,17 @@ pub fn run(
     // (And until when it settles: its texts are measured over a few frames after it appears, and meanwhile it follows its end
     // without the spring.)
     let mut stuck: std::collections::HashMap<usize, (f32, bool, Option<std::time::Instant>)> = std::collections::HashMap::new();
+    // A scene read again with more rows (`language::rows`): the properties the compiler made
+    // (`·placed12`, `·along40`) are numbered by how many rows came before them, so they are
+    // not found again by name. For its first frames they are where they go, not travelling
+    // from 0: the list stays as it was, and the rows that came are already in their places.
+    let mut settle_made: Option<(Vec<bool>, u32)> = None;
+    // What the logic said of a list that went past its rows, held until the scene with more
+    // rows comes (or 10 s): the scene in place cannot show it, and with it the list was drawn
+    // empty until then. The models held, the count each one asks for, and since when.
+    let mut rows_held: Vec<ToRender> = Vec::new();
+    let mut rows_holding: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut rows_since: Option<Instant> = None;
     let mut rule_index = RuleIndex::default();
     // Facts and texts by their name, for what the logic and the outside say.
     let mut names = NameIndex::default();
@@ -1030,6 +1041,50 @@ pub fn run(
         // press is the zone's under where it was pressed, the moving and what
         // follows it, the next round's.
         let mut pressed = false;
+        // A list that goes past the rows its scene made (`language::rows`): what is said of it
+        // waits, in its order, for the scene read again with more rows, and goes in right after it.
+        if !scene.rows.cut.is_empty() || !rows_held.is_empty() {
+            let of_model = |m: &ToRender, model: &str| match m {
+                ToRender::Fact(n, _) | ToRender::Text(n, _) => n.len() > model.len() && n.starts_with(model) && n.as_bytes()[model.len()] == b'.',
+                _ => false,
+            };
+            match incoming.iter().position(|m| matches!(m, ToRender::Scene(_))) {
+                Some(at) if !rows_held.is_empty() => {
+                    incoming.splice(at + 1..at + 1, rows_held.drain(..));
+                    rows_holding.clear();
+                    rows_since = None;
+                }
+                Some(_) => {}
+                None if rows_since.is_some_and(|t| crate::clock::since(t) > Duration::from_secs(10)) => {
+                    eprintln!("rows   · the scene with more rows did not come: what the list said goes in as it is");
+                    incoming.splice(0..0, rows_held.drain(..));
+                    rows_holding.clear();
+                    rows_since = None;
+                }
+                None => {
+                    for r in &scene.rows.cut {
+                        let count_name = format!("{}.count", r.model);
+                        let asked = incoming
+                            .iter()
+                            .filter_map(|m| match m {
+                                ToRender::Fact(n, v) if *n == count_name => Some(v.max(0.0) as usize),
+                                _ => None,
+                            })
+                            .max();
+                        let over = asked.is_some_and(|n| n > r.made);
+                        if !over && !rows_holding.contains_key(&r.model) {
+                            continue;
+                        }
+                        let e = rows_holding.entry(r.model.clone()).or_insert(0);
+                        *e = (*e).max(asked.unwrap_or(0));
+                        let (mine, rest): (Vec<ToRender>, Vec<ToRender>) = std::mem::take(&mut incoming).into_iter().partition(|m| of_model(m, &r.model));
+                        rows_held.extend(mine);
+                        incoming = rest;
+                        rows_since.get_or_insert_with(crate::clock::now);
+                    }
+                }
+            }
+        }
         if timing {
             for m in &incoming {
                 let kind = match m {
@@ -1088,6 +1143,24 @@ pub fn run(
                     // seconds each time a plugin came or went.
                     let old: std::collections::HashMap<&str, Animated> =
                         scene.props.iter().map(|p| p.0).zip(props.iter().copied()).collect();
+                    // A list kept where it was (`keep: visible`) or stuck to its end (`stick: end`)
+                    // carries on as it was, found by its scroll's name: taken for a list seen for the
+                    // first time, it jumped to its end and every text in sight came in a frame late.
+                    let lists_were: Vec<(&'static str, Option<(usize, f32)>, Option<(f32, bool, Option<Instant>)>)> = if fresh.rows.grown {
+                        scene
+                            .behaviors
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(k, b)| match b {
+                                Behavior::Keep { scroll, .. } => Some((scene.props.get(scroll.0 as usize)?.0, kept.get(&k).copied(), None)),
+                                Behavior::Stick { scroll, .. } => Some((scene.props.get(scroll.0 as usize)?.0, None, stuck.get(&k).copied())),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    settle_made = fresh.rows.grown.then(|| (fresh.props.iter().map(|p| p.0.starts_with('\u{b7}')).collect(), 8));
                     props = fresh
                         .props
                         .iter()
@@ -1193,7 +1266,10 @@ pub fn run(
                     let mut old_texts: std::collections::HashMap<&str, String> = scene.texts.iter().map(|t| t.0).zip(std::mem::take(&mut texts)).collect();
                     texts = fresh.texts.iter().map(|(n, initial)| old_texts.remove(n).unwrap_or_else(|| initial.clone())).collect();
                     shown_locale = None;
-                    atlas_stale = true;
+                    // Read again with more rows, its pictures and fonts are the ones it had: what the
+                    // workshop laid out and made stays (made again, every text was blank for a frame).
+                    let same_pictures = fresh.rows.grown && fresh.fonts == scene.fonts && format!("{:?}", fresh.images) == format!("{:?}", scene.images);
+                    atlas_stale = !same_pictures;
                     // A surface saved at another size, edge, margin, room or level
                     // changes in place: it kept its first ones until the scene
                     // started again, and what grew past them was cut off. One that
@@ -1220,6 +1296,11 @@ pub fn run(
                     // instructions with their sums) took a quarter of a second here, on the thread that paints.
                     let gone = std::mem::replace(&mut scene, fresh);
                     let _ = std::thread::Builder::new().name("old scene".into()).spawn(move || drop(gone));
+                    // Read again with more rows: what the compiler made (layout's sums and springs)
+                    // is put where it goes before the first frame, so the list is drawn as it was.
+                    if let Some((made, _)) = &settle_made {
+                        settle_made_now(&scene, &mut props, &facts, made);
+                    }
                     own_screens = OwnScreens::of(&scene);
                     card_wants = crate::gpu::Wants::of(&scene);
                     z_memo = None;
@@ -1243,6 +1324,25 @@ pub fn run(
                     kept.clear();
                     sticks = scene.behaviors.iter().enumerate().filter(|(_, b)| matches!(b, Behavior::Stick { .. })).map(|(k, _)| k).collect();
                     stuck.clear();
+                    for &k in keeps.iter().chain(&sticks) {
+                        let (scroll, is_keep) = match &scene.behaviors[k] {
+                            Behavior::Keep { scroll, .. } => (scroll, true),
+                            Behavior::Stick { scroll, .. } => (scroll, false),
+                            _ => continue,
+                        };
+                        let Some(name) = scene.props.get(scroll.0 as usize).map(|p| p.0) else { continue };
+                        for (_, was_kept, was_stuck) in lists_were.iter().filter(|w| w.0 == name) {
+                            match (is_keep, was_kept, was_stuck) {
+                                (true, Some(v), _) => {
+                                    kept.insert(k, *v);
+                                }
+                                (false, _, Some(v)) => {
+                                    stuck.insert(k, *v);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     if let Some(n) = &scene.nest {
                         if nest.is_none() {
                             nest = crate::platform::start_nest(n.max, op.to_self.clone());
@@ -2281,7 +2381,11 @@ pub fn run(
         // A list went past the rows its `for`s made (`language::rows`): the scene is read
         // again with more, and comes back as a `ToRender::Scene`.
         if !scene.rows.cut.is_empty() {
-            crate::scenes::from_file::grow_rows(&scene, &facts, &op.to_self, &to_logic);
+            let count_of = |r: &crate::scene::RowsMade| {
+                let said = facts.get(r.count.0 as usize).copied().unwrap_or(0.0).max(0.0) as usize;
+                said.max(rows_holding.get(&r.model).copied().unwrap_or(0))
+            };
+            crate::scenes::from_file::grow_rows(&scene, &count_of, &op.to_self, &to_logic);
         }
         // ── an agent's hand ─────────────────────────────────────
         // What a `hints` pick answered is written where the log is, as a press by
@@ -4819,6 +4923,15 @@ pub fn run(
                 a.settle();
             } else {
                 a.step(dt);
+            }
+        }
+        if let Some((made, frames)) = &mut settle_made {
+            for (a, _) in props.iter_mut().zip(made.iter()).filter(|(_, m)| **m) {
+                a.settle();
+            }
+            *frames = frames.saturating_sub(1);
+            if *frames == 0 {
+                settle_made = None;
             }
         }
 
@@ -9866,6 +9979,35 @@ pub(crate) fn double_click() -> Duration {
 /// Whether this press of the left button on zone `k` is the second of a pair (`on double`): on
 /// the same zone as the one before, soon after it and close to it, as a double click is taken on
 /// a text (`double_click`, 5 px). The pair is spent: a third press starts another.
+/// A scene read again with more rows (`language::rows`), before its first frame: what is bound
+/// is computed, and what the compiler made (`made`) is put where its follow or its list's places
+/// send it, a few times over for what reads what. Otherwise those start at 0: the list's sums and
+/// its rows' places, and the list was drawn empty for a frame and its rows came in from the top.
+fn settle_made_now(scene: &Scene, props: &mut [Animated], facts: &[f32], made: &[bool]) {
+    for _ in 0..4 {
+        for b in &scene.behaviors {
+            match b {
+                Behavior::Bind { prop, to } => {
+                    let v = to.eval(Ctx { props, facts, seen: None });
+                    props[prop.0 as usize].set(v);
+                }
+                Behavior::Follow { prop, to } if made.get(prop.0 as usize).copied().unwrap_or(false) => {
+                    let v = to.eval(Ctx { props, facts, seen: None });
+                    props[prop.0 as usize].set(v);
+                }
+                Behavior::Places { places, lengths, start, at } => {
+                    crate::scene::run_places(places, lengths, start, at, props, facts, |_| {});
+                    for p in at.iter().filter(|p| made.get(p.0 as usize).copied().unwrap_or(false)) {
+                        props[p.0 as usize].settle();
+                    }
+                }
+                Behavior::Sort { keys, ord, pos } => crate::scene::run_sort(keys, ord, pos, props, facts, |_| {}),
+                _ => {}
+            }
+        }
+    }
+}
+
 fn double_press(last: &mut Option<(usize, Instant, (f32, f32))>, k: usize, p: (f32, f32), now: Instant) -> bool {
     let twice = last.is_some_and(|(z, t, at)| z == k && now.duration_since(t) < double_click() && (p.0 - at.0).hypot(p.1 - at.1) < 5.0);
     *last = if twice { None } else { Some((k, now, p)) };

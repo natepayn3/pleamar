@@ -71,14 +71,15 @@ static GROWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// After the render takes in what arrived: if a list went past the rows its `for`s made
 /// (`Scene::rows`), the scene is read again with more on a thread of its own and sent as a
 /// saved one is. What has a name carries on (`render`'s `ToRender::Scene`); rows made are kept.
-pub fn grow_rows(scene: &Scene, facts: &[f32], to_render: &Sender<ToRender>, to_logic: &Sender<Event>) {
+/// `count_of` says how many records each list has now (its `count`, or what is held of it).
+pub fn grow_rows(scene: &Scene, count_of: &dyn Fn(&RowsMade) -> usize, to_render: &Sender<ToRender>, to_logic: &Sender<Event>) {
     if scene.rows.path.is_empty() {
         return;
     }
     let path = &scene.rows.path;
     let mut more: Vec<(String, usize)> = Vec::new();
     for r in &scene.rows.cut {
-        let count = facts.get(r.count.0 as usize).copied().unwrap_or(0.0).max(0.0) as usize;
+        let count = count_of(r);
         if count > r.made {
             let rows = crate::language::rows::grown(r.made, count, r.capacity);
             // Asked for already (its reading is on its way, or failed): not again.
@@ -1390,10 +1391,10 @@ scene Headed {
         let (to_logic, logic) = std::sync::mpsc::channel();
         // Not past them yet: nothing.
         facts[lazy.rows.cut[0].count.0 as usize] = first as f32;
-        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        super::grow_rows(&lazy, &|r| facts[r.count.0 as usize] as usize, &to_render, &to_logic);
         assert!(from_rows.recv_timeout(std::time::Duration::from_millis(300)).is_err());
         facts[lazy.rows.cut[0].count.0 as usize] = (first + 1) as f32;
-        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        super::grow_rows(&lazy, &|r| facts[r.count.0 as usize] as usize, &to_render, &to_logic);
         let grown = match from_rows.recv_timeout(std::time::Duration::from_secs(60)) {
             Ok(crate::scene::ToRender::Scene(e)) => e,
             _ => panic!("no scene with more rows came"),
@@ -1403,7 +1404,7 @@ scene Headed {
         let made: Vec<(&str, usize)> = grown.rows.cut.iter().map(|r| (r.model.as_str(), r.made)).collect();
         assert_eq!(made, vec![("said", crate::language::rows::grown(first, first + 1, 100)), ("dots", first)]);
         // Asked once: the same facts again ask for nothing more.
-        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        super::grow_rows(&lazy, &|r| facts[r.count.0 as usize] as usize, &to_render, &to_logic);
         assert!(from_rows.recv_timeout(std::time::Duration::from_millis(300)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

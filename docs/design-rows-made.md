@@ -21,6 +21,17 @@ Reading the scene again gives every place from the compiler, as a save does, whi
 - now also, for every reload: the zone dragged, held by a window's handle, last clicked, carried — by the zone's name; the field being written in (and the one parked while the keyboard is away) — by its text's name; a text selection — while the instruction at its place is the same one;
 - and for a reading with more rows only (`Rows::grown`), the zones the pointer is over stay so (a hover does not go out and come in again).
 
+A reading with more rows must not be seen. First built, each growth drew the list **empty for ~11 frames** and then let it travel from where it was (`growtest`: 30 → 60 → 100 records in a `stick: end` column). Four causes, four cures (in `render`):
+
+1. **What the compiler names with its copies counter** (`·placed12`, `·along40`, `·visible7`: a layout's sums, its rows' places and presences) is numbered by how many rows came before it, so it was not found again by name and started at 0: every row at the top. Now, before the first frame of the new scene, what is bound is computed and the compiler's own properties are put where their follow or their list's places send them (`settle_made_now`, four passes for what reads what), and kept there for its first eight frames.
+2. **The scene in place was told what it could not show**: the list's 60 records reached the scene of 48 rows a frame before the new one, and with them its count, its places and its end. Now what the logic says of a list past its rows (a `count` past them, and from then on everything of that model) is held, in its order, and goes in right after the scene with more rows (or after 10 s, if none comes).
+3. **The workshop was emptied** (`atlas_stale`): every text laid out again, a frame without them. A reading with more rows has the same pictures and fonts: what is laid out stays.
+4. **`stick: end` and `keep: visible` took the list for one seen for the first time**, jumped to its end, and every text in sight came a frame late. Their state is carried by their scroll's name.
+
+Measured on `growtest` (240 frames at 60 fps): frames with the list empty 16 → 0 (besides the first two of the film, as with every row made). Frames that differ from `PLEAMAR_ROWS=all`: the reading's own frame (the count shows the old list one frame longer) and the scroll's way to the end, where the `all` run brings its new rows from where their hidden springs were (a pile at the list's end, spreading) and this one has them already in place; both end in the same frame, identical.
+
+A plain save (the `.plm` written again) still leaves the list without its texts for one frame, as exp.64 does (the workshop is emptied: a picture may have changed on disk under the same name).
+
 Rows that were made keep their names (`hit#m3`) and their places: only what comes after a cut `for` moves.
 
 The cost is a reading of the scene each time a list outgrows its rows (stamped rows make it cheap: a row ~12 ms on ola), on the reload thread, while the scene in place keeps running; the rows past the old ones appear when it arrives. A list that grows a record at a time reads again at 49, 97, … (ola's chat: at most twice, 48 → 96 → 160).
