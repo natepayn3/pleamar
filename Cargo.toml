@@ -104,3 +104,16 @@ luau = ["dep:mlua"]
 alloc-report = []
 # The heap is mimalloc's (`alloc_report`): off, the system's (a program that links pleamar and has an allocator of its own turns it off).
 mimalloc = ["dep:mimalloc"]
+# The heap counters (examples scene-memory, allocation-profile) bring an allocator of their own,
+# which can't sit beside mimalloc: they are built only when asked, with
+# `--no-default-features --features luau,accessibility,heap-count`.
+heap-count = []
+
+[[example]]
+name = "scene-memory"
+required-features = ["heap-count"]
+
+[[example]]
+name = "allocation-profile"
+required-features = ["heap-count"]
+
