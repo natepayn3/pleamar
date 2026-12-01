@@ -58,6 +58,17 @@ fn main() {
         }
         let c = pleamar::scene_counts(s);
         println!("{path}: {:016x} · {} props, {} instrs, {} rules, {} zones", all.finish(), c.0, c.1, c.2, c.3);
+        if std::env::var_os("FINGERPRINT_KINDS").is_some() {
+            // How many instructions of each kind (what a smaller `Instr` would save).
+            let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+            for i in &s.instrs {
+                let d = format!("{i:?}");
+                let k = d.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_owned();
+                let k = if d.contains("(None)") && d.len() < 24 { format!("{k}(None)") } else { k };
+                *kinds.entry(k).or_default() += 1;
+            }
+            println!("  {kinds:?}");
+        }
         if std::env::var_os("FINGERPRINT_PARTS").is_some() {
             for (n, v) in parts {
                 println!("  {n}: {v:016x}");
