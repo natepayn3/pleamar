@@ -6,9 +6,22 @@
 //! feature only the render's own parts are said, by their sizes. What the card's
 //! driver, fontconfig or the Luau VM's C side take is not in either.
 
+/// The allocator underneath: mimalloc with the `mimalloc` feature (on by default), which gives
+/// back what a reloaded scene let go of; the system's without it.
+#[cfg(feature = "mimalloc")]
+pub(crate) use mimalloc::MiMalloc as Heap;
+#[cfg(not(feature = "mimalloc"))]
+#[allow(unused_imports)]
+pub(crate) use std::alloc::System as Heap;
+
+#[cfg(all(feature = "mimalloc", not(feature = "alloc-report")))]
+#[global_allocator]
+static HEAP: Heap = Heap;
+
 #[cfg(feature = "alloc-report")]
 mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
+    use super::Heap;
+    use std::alloc::{GlobalAlloc, Layout};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     pub struct Counting(pub AtomicUsize);
@@ -16,14 +29,14 @@ mod counting {
     // Only atomics here: allocating, locking or printing would recurse.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let p = unsafe { System.alloc(layout) };
+            let p = unsafe { Heap.alloc(layout) };
             if !p.is_null() {
                 self.0.fetch_add(layout.size(), Relaxed);
             }
             p
         }
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            let p = unsafe { System.alloc_zeroed(layout) };
+            let p = unsafe { Heap.alloc_zeroed(layout) };
             if !p.is_null() {
                 self.0.fetch_add(layout.size(), Relaxed);
             }
@@ -31,10 +44,10 @@ mod counting {
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             self.0.fetch_sub(layout.size(), Relaxed);
-            unsafe { System.dealloc(ptr, layout) }
+            unsafe { Heap.dealloc(ptr, layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            let p = unsafe { System.realloc(ptr, layout, size) };
+            let p = unsafe { Heap.realloc(ptr, layout, size) };
             if !p.is_null() {
                 if size >= layout.size() {
                     self.0.fetch_add(size - layout.size(), Relaxed);
