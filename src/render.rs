@@ -625,6 +625,8 @@ pub fn run(
     let mut facts_at_binds: Vec<f32> = Vec::new();
     // Who reads what, to ask only those whose inputs changed.
     let mut readers = Readers::default();
+    // Who would see what a blink, a wave or a spin moves (see `Onlookers`).
+    let mut onlookers = Onlookers::default();
     let mut pending: Vec<(Instant, Transition)> = Vec::new();
     let mut layers: Vec<LayerState> = Vec::new();
     let mut rules: Vec<RuleState> = Vec::new();
@@ -819,6 +821,8 @@ pub fn run(
     let mut prof_sheets: Vec<u32> = Vec::new();
     let mut prof_moving: Option<usize> = None;
     let mut prof_alive_by: Vec<String> = Vec::new();
+    // (`PLEAMAR_TIMING`) the most that moved on its own in a round with nobody to see it.
+    let mut prof_unseen = 0usize;
     // This round's sections, and how long it waited for its turn to paint: a
     // slow frame says them, which an average of 300 does not.
     let mut sec = [0f64; 8];
@@ -3834,6 +3838,9 @@ pub fn run(
                 }
             }
         }
+        if quiet {
+            rule_index.carry_quiet();
+        }
         let which = if some_event { 0 } else if quiet { 1 } else { 2 };
         let looked_at = std::mem::take(match which {
             0 => &mut rule_index.awake_with_events,
@@ -4568,6 +4575,10 @@ pub fn run(
             alive_by.push("the logic hears every frame".to_owned());
         }
         let mut n_blink = 0;
+        // What moved on its own this round —a blink, a wave, a spin, a `let` made from
+        // one—: it keeps the scene going only if something sees it, which is known once
+        // the drawing has been put together (below, see `Onlookers`).
+        let mut moved_by: Vec<(PropId, &'static str)> = Vec::new();
         follows.begin(&scene.behaviors);
         readers.look(1, &scene.behaviors, &facts, &props, &absent_behaviors);
         for &k in &awake.all {
@@ -4625,13 +4636,15 @@ pub fn run(
                             props[prop.0 as usize].set(1.0);
                         } else {
                             props[prop.0 as usize].set((2.0 * t - 1.0).abs().powf(1.6));
-                            alive = true;
-                            if timing {
-                                alive_by.push(format!("blink {}", scene.props[prop.0 as usize].0));
-                            }
+                            moved_by.push((*prop, "blink"));
                         }
                     }
-                    appointments.push(*next);
+                    // Halfway through, when it ends (seen, the rounds go on anyway; unseen,
+                    // that is when it opens the eye again); otherwise, when the next one starts.
+                    appointments.push(match *since {
+                        Some(d) => d + Duration::try_from_secs_f32(*duration).unwrap_or_default(),
+                        None => *next,
+                    });
                 }
                 Behavior::Wave { prop, frequency, amplitude } => {
                     if from_a_gesture.contains(prop) {
@@ -4645,9 +4658,8 @@ pub fn run(
                     }
                     let a = amplitude.eval(Ctx { props: &props, facts: &facts, seen: None });
                     props[prop.0 as usize].set(a * (t_total * frequency).sin());
-                    alive |= a.abs() > 0.01;
-                    if timing && a.abs() > 0.01 {
-                        alive_by.push(format!("wave {}", scene.props[prop.0 as usize].0));
+                    if a.abs() > 0.01 {
+                        moved_by.push((*prop, "wave"));
                     }
                 }
                 Behavior::Sort { keys, ord, pos } => {
@@ -4691,9 +4703,8 @@ pub fn run(
                         readers.touch(*prop);
                     }
                     let p = &mut props[prop.0 as usize];
-                    alive |= (p.x - v).abs() > 1e-3;
-                    if timing && (p.x - v).abs() > 1e-3 {
-                        alive_by.push(format!("{} bound to what changes", scene.props[prop.0 as usize].0));
+                    if (p.x - v).abs() > 1e-3 {
+                        moved_by.push((*prop, "bound to what changes"));
                     }
                     p.set(v);
                 }
@@ -4721,9 +4732,8 @@ pub fn run(
                     let a = &mut props[prop.0 as usize];
                     a.x += v * dt;
                     a.target += v * dt;
-                    alive |= v.abs() > 1e-4;
-                    if timing && v.abs() > 1e-4 {
-                        alive_by.push(format!("spin {}", scene.props[prop.0 as usize].0));
+                    if v.abs() > 1e-4 {
+                        moved_by.push((*prop, "spin"));
                     }
                 }
                 Behavior::Gaze { x, y, center, reach, distance, rest } => {
@@ -4840,10 +4850,7 @@ pub fn run(
                 }
                 let p = &mut props[prop.0 as usize];
                 if (p.x - v).abs() > 1e-3 {
-                    alive = true;
-                    if timing {
-                        alive_by.push(format!("{} bound to what moved", scene.props[prop.0 as usize].0));
-                    }
+                    moved_by.push((*prop, "bound to what moved"));
                 }
                 p.set(v);
             } else if let Behavior::Sort { keys, ord, pos } = behavior {
@@ -5532,6 +5539,26 @@ pub fn run(
         }
         // Particles carry themselves: while one is alive, the scene does not rest.
         alive |= draw.particles_alive;
+        // What moved on its own keeps it going if something sees it: the drawing just put
+        // together read it, something outside the drawing names it, or it feeds one of those.
+        onlookers.begin(&scene);
+        let mut unseen_moving = 0;
+        for (p, what) in moved_by.drain(..) {
+            if alive && !timing {
+                break;
+            }
+            if onlookers.seen(p.0, &compose_seen) {
+                alive = true;
+                if timing {
+                    alive_by.push(format!("{what} {}", scene.props[p.0 as usize].0));
+                }
+            } else {
+                unseen_moving += 1;
+            }
+        }
+        if timing && unseen_moving > 0 {
+            prof_unseen = prof_unseen.max(unseen_moving);
+        }
         // A shader that reads the clock has just been drawn: the clock goes
         // on from the next round (see `shader_clock`).
         if draw.timed && scene.shader_clock.is_some() {
@@ -6744,7 +6771,7 @@ pub fn run(
         if timing {
             prof_frames += 1;
             // Why this round does not end in rest: each reason, counted.
-            let moving = props.iter().position(|a| !a.at_rest());
+            let moving = props.iter().enumerate().position(|(k, a)| !a.at_rest() && onlookers.seen(k as u32, &compose_seen));
             for (k, yes) in [alive, something_happened, finger_light != 0.0 || ripple.is_some(), blocked, region_changes, measure_changed, keyboard_changed, moving.is_some()].into_iter().enumerate() {
                 prof_awake[k] += yes as u32;
             }
@@ -6766,6 +6793,9 @@ pub fn run(
                         prof_moving.take().map_or(String::new(), |k| format!(" ({})", scene.props[k].0)),
                         if prof_alive_by.is_empty() { String::new() } else { format!(" · alive: {}", std::mem::take(&mut prof_alive_by).join(", ")) }
                     );
+                }
+                if prof_unseen > 0 {
+                    println!("timing · moving on its own with nobody to see it (it does not keep the scene awake): up to {} in a round", std::mem::take(&mut prof_unseen));
                 }
                 prof_awake = [0; 8];
                 println!(
@@ -6880,7 +6910,18 @@ pub fn run(
         if op.no_vsync && cycle.dts.len() >= 600 {
             cycle.close();
         }
-        if !op.no_vsync && !(alive || film_only) && !something_happened && finger_light == 0.0 && ripple.is_none() && !blocked && !region_changes && !measure_changed && !keyboard_changed && props.iter().all(Animated::at_rest) {
+        // A spring nobody sees does not keep it going either: it is put where it was going.
+        if !op.no_vsync
+            && !(alive || film_only)
+            && !something_happened
+            && finger_light == 0.0
+            && ripple.is_none()
+            && !blocked
+            && !region_changes
+            && !measure_changed
+            && !keyboard_changed
+            && props.iter().enumerate().all(|(k, a)| a.at_rest() || !onlookers.seen(k as u32, &compose_seen))
+        {
             for a in &mut props {
                 a.settle();
             }
@@ -7861,7 +7902,11 @@ struct RuleIndex {
     awake_quiet: Vec<u32>,
     /// Those `on change`s, for the checks.
     awake_pure_changes: Vec<u32>,
-    /// Something changed this round (`look`), or what is awake did (`wake`).
+    /// The facts and properties some `on change` / `on still` reads (`inputs`): only
+    /// these are compared, nothing else can make one of them fire.
+    input_facts: Vec<u32>,
+    input_props: Vec<u32>,
+    /// Something they read changed this round (`look`), or what is awake did (`wake`).
     any_changed: bool,
     woke: bool,
     /// The awake lists are still to be made for the rules `build` read.
@@ -7912,6 +7957,16 @@ impl RuleIndex {
                 (facts, props)
             }));
         }
+        let (mut facts, mut props): (Vec<u32>, Vec<u32>) = self.inputs.iter().flatten().fold((Vec::new(), Vec::new()), |(mut f, mut p), (rf, rp)| {
+            f.extend_from_slice(rf);
+            p.extend_from_slice(rp);
+            (f, p)
+        });
+        facts.sort_unstable();
+        facts.dedup();
+        props.sort_unstable();
+        props.dedup();
+        (self.input_facts, self.input_props) = (facts, props);
         self.looked = vec![0; rules.len()];
         self.asleep.clear();
         self.awake_always.clear();
@@ -7933,15 +7988,19 @@ impl RuleIndex {
             self.any_changed = true;
             return;
         }
+        // Only what the `on change`s and `on still`s read: `unchanged` asks about nothing else,
+        // and a round where none of it changed is quiet for them, whatever else moved.
         let mut any = false;
-        for ((before, now), changed) in self.facts.iter_mut().zip(facts).zip(self.changed_facts.iter_mut()) {
+        for &h in &self.input_facts {
+            let (Some(before), Some(now), Some(changed)) = (self.facts.get_mut(h as usize), facts.get(h as usize), self.changed_facts.get_mut(h as usize)) else { continue };
             *changed = before.to_bits() != now.to_bits();
             if *changed {
                 *before = *now;
                 any = true;
             }
         }
-        for ((before, now), changed) in self.props.iter_mut().zip(props).zip(self.changed_props.iter_mut()) {
+        for &p in &self.input_props {
+            let (Some(before), Some(now), Some(changed)) = (self.props.get_mut(p as usize), props.get(p as usize), self.changed_props.get_mut(p as usize)) else { continue };
             *changed = before.0.to_bits() != now.x.to_bits() || before.1.to_bits() != now.v.to_bits();
             if *changed {
                 *before = (now.x, now.v);
@@ -7949,6 +8008,19 @@ impl RuleIndex {
             }
         }
         self.any_changed = any;
+    }
+
+    /// A quiet round: none of what the `on change`s read changed, so each one worked out
+    /// the round before is still worth what it was, as if it had been looked at in this one.
+    /// (Otherwise the next round where something does change works all of them out again.)
+    fn carry_quiet(&mut self) {
+        for &k in &self.awake_pure_changes {
+            if let Some(r) = self.looked.get_mut(k as usize)
+                && *r + 1 == self.round
+            {
+                *r = self.round;
+            }
+        }
     }
 
     /// An `on change` / `on still` looked at the round before, and none of what it reads changed since.
@@ -8138,6 +8210,11 @@ struct Readers {
     seen: [Seen3; 3],
     /// This pass: whether each behavior reads something that changed.
     dirty: Vec<bool>,
+    /// The facts and properties someone of those reads: only these are compared,
+    /// a change in any other dirties nobody. Most of a big scene's properties are
+    /// read by its drawing alone.
+    read_facts: Vec<u32>,
+    read_props: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -8162,6 +8239,7 @@ pub fn prepare_readers(scene: &crate::scene::Scene) {
     if let Ok(mut p) = PREPARED_READERS.lock() {
         *p = Some(((id, scene.facts.len(), scene.props.len()), r.facts, r.props));
     }
+    Onlookers::prepare(scene);
 }
 
 impl Readers {
@@ -8253,8 +8331,10 @@ impl Readers {
             }
             self.of = id;
             self.seen = Default::default();
+            self.read_facts = (0..self.facts.len() as u32).filter(|k| !self.facts[*k as usize].is_empty()).collect();
+            self.read_props = (0..self.props.len() as u32).filter(|k| !self.props[*k as usize].is_empty()).collect();
         }
-        let Readers { facts: by_fact, props: by_prop, seen, dirty, .. } = self;
+        let Readers { facts: by_fact, props: by_prop, seen, dirty, read_facts, read_props, .. } = self;
         let s = &mut seen[pass];
         let all = s.facts.len() != facts.len() || s.props.len() != props.len() || s.absent != absent;
         dirty.clear();
@@ -8265,16 +8345,21 @@ impl Readers {
             s.props.clear();
             s.props.extend(props.iter().map(|a| (a.x, a.v)));
         } else {
-            // Compared and brought up to date in one go: only what changed is written.
-            for (i, (a, b)) in facts.iter().zip(s.facts.iter_mut()).enumerate() {
+            // Compared and brought up to date in one go: only what changed is written, and
+            // only what someone reads is looked at (the rest is never compared again).
+            for &i in read_facts.iter() {
+                let i = i as usize;
+                let (a, b) = (facts[i], &mut s.facts[i]);
                 if a.to_bits() != b.to_bits() {
-                    *b = *a;
+                    *b = a;
                     for &k in &by_fact[i] {
                         dirty[k as usize] = true;
                     }
                 }
             }
-            for (i, (a, b)) in props.iter().zip(s.props.iter_mut()).enumerate() {
+            for &i in read_props.iter() {
+                let i = i as usize;
+                let (a, b) = (&props[i], &mut s.props[i]);
                 if a.x.to_bits() != b.0.to_bits() || a.v.to_bits() != b.1.to_bits() {
                     *b = (a.x, a.v);
                     for &k in &by_prop[i] {
@@ -8300,6 +8385,288 @@ impl Readers {
                 }
             }
         }
+    }
+}
+
+/// Who would see a property move. A blink, a wave or a spin —and a `let` or a
+/// spring made from one— keeps the rounds coming only while something sees it:
+/// the drawing read it the last time it was put together (`compose_seen`), or
+/// something else in the scene names it —a rule, a zone, a popup's place, a
+/// surface, a page's condition (`outside`)—, or it feeds, through the behaviors,
+/// a property one of those reads. A sticker's `cell: floor(time * 12)` in a row
+/// scrolled away, a face's blink on a page not shown, a wave whose group's
+/// `show:` is false: the scene went round at the monitor's pace for them, all
+/// day. They are worked out as before in every round that happens; only they no
+/// longer make rounds happen. A wave is a function of the time, so it is where it
+/// should be the next time it is seen; a blink keeps its own appointments; a spin
+/// (and `time`) goes on from where it was, as the shaders' clock does
+/// (`shader_clock`); a spring nobody sees is put where it was going when the
+/// scene rests (`settle`), as it would have got there.
+#[derive(Default)]
+struct Onlookers {
+    /// Which scene it was worked out for (its behaviors, where they are and how many, and its properties).
+    of: (usize, usize),
+    /// A bit for each property named anywhere but in the drawing and the behaviors.
+    outside: Vec<bool>,
+    /// For each property, the properties written by the behaviors that read it:
+    /// `feeds[starts[p]..starts[p + 1]]`.
+    starts: Vec<u32>,
+    feeds: Vec<u32>,
+    /// This round's answers, and the way already walked to find one.
+    answers: std::collections::HashMap<u32, bool>,
+    walked: std::collections::HashSet<u32>,
+    stack: Vec<u32>,
+}
+
+/// Worked out where the scene was read (`prepare_readers`): naming everything outside the
+/// drawing takes a while in a big scene, and the thread that paints should not wait for it.
+type PreparedOnlookers = ((usize, usize), Vec<bool>, Vec<u32>, Vec<u32>);
+static PREPARED_ONLOOKERS: std::sync::Mutex<Option<PreparedOnlookers>> = std::sync::Mutex::new(None);
+
+/// Notes every `PropId(n)` that goes by, as `{:?}` writes it: what anything of the
+/// scene names, whatever kind of thing it is and wherever in it, read or written
+/// (a written one taken as read only keeps a round going that might have rested).
+struct NamesProps<'a> {
+    named: &'a mut Vec<bool>,
+    /// How much of `PropId(` has just gone by, and the number after it.
+    matched: usize,
+    number: Option<u64>,
+}
+
+impl std::fmt::Write for NamesProps<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        const START: &[u8] = b"PropId(";
+        for &b in s.as_bytes() {
+            if self.matched == START.len() {
+                if b.is_ascii_digit() {
+                    self.number = Some(self.number.unwrap_or(0).saturating_mul(10).saturating_add((b - b'0') as u64));
+                    continue;
+                }
+                if let (b')', Some(n)) = (b, self.number)
+                    && let Some(x) = self.named.get_mut(n as usize)
+                {
+                    *x = true;
+                }
+                self.matched = 0;
+                self.number = None;
+            }
+            self.matched = if b == START[self.matched] {
+                self.matched + 1
+            } else if b == START[0] {
+                1
+            } else {
+                0
+            };
+        }
+        Ok(())
+    }
+}
+
+impl Onlookers {
+    fn scene_id(scene: &Scene) -> (usize, usize) {
+        (scene.behaviors.as_ptr() as usize ^ scene.behaviors.len(), scene.props.len())
+    }
+
+    /// What reads each property outside the drawing and the behaviors, and what each behavior reads and writes.
+    fn work_out(scene: &Scene) -> (Vec<bool>, Vec<u32>, Vec<u32>) {
+        let t0 = crate::clock::now();
+        let made = Self::work_out_now(scene);
+        if crate::gpu::timing_enabled() {
+            println!("timing · who would see what moves on its own: worked out in {:.1} ms", crate::clock::since(t0).as_secs_f64() * 1000.0);
+        }
+        made
+    }
+
+    fn work_out_now(scene: &Scene) -> (Vec<bool>, Vec<u32>, Vec<u32>) {
+        use std::fmt::Write;
+        let n = scene.props.len();
+        let mut outside = vec![false; n];
+        {
+            let mut w = NamesProps { named: &mut outside, matched: 0, number: None };
+            // Everything the scene holds but its drawing (`compose_seen` says what that read)
+            // and its behaviors (followed below). One at a time: a single string of a scene
+            // with tens of thousands of rules would be hundreds of megabytes.
+            let mut each = |x: &dyn std::fmt::Debug| {
+                let _ = write!(w, "{x:?} ");
+            };
+            for x in &scene.zones {
+                each(x);
+            }
+            for x in &scene.zblocks {
+                each(x);
+            }
+            for x in &scene.hints {
+                each(x);
+            }
+            each(&scene.zone_springs);
+            each(&scene.nest);
+            for x in &scene.layers {
+                each(x);
+            }
+            for x in &scene.gestures {
+                each(x);
+            }
+            each(&scene.pose);
+            for x in &scene.postures {
+                each(x);
+            }
+            for x in &scene.rules {
+                each(x);
+            }
+            for x in &scene.surfaces {
+                each(x);
+            }
+            each(&scene.blur);
+            each(&scene.blur_values);
+            each(&scene.lens_image_while);
+            each(&scene.lens_every);
+            each(&scene.lens_hold_while);
+            each(&scene.keyboard_while);
+            each(&scene.permissions);
+            for x in &scene.popups {
+                each(x);
+            }
+            each(&scene.models);
+            each(&scene.plugins);
+            each(&scene.services);
+            for x in &scene.pages {
+                each(x);
+            }
+            each(&scene.prop_aliases);
+        }
+        // What each behavior reads, and what it writes.
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        let (mut reads, mut facts) = (Vec::new(), Vec::new());
+        for b in &scene.behaviors {
+            reads.clear();
+            let writes: Vec<PropId> = match b {
+                Behavior::Blink { prop, .. } => vec![*prop],
+                Behavior::Wave { prop, amplitude, .. } => {
+                    amplitude.inputs(&mut reads, &mut facts);
+                    vec![*prop]
+                }
+                Behavior::Follow { prop, to } | Behavior::Bind { prop, to } => {
+                    to.inputs(&mut reads, &mut facts);
+                    vec![*prop]
+                }
+                Behavior::Advance { prop, per_second } => {
+                    per_second.inputs(&mut reads, &mut facts);
+                    vec![*prop]
+                }
+                Behavior::Sort { keys, ord, pos } => {
+                    for e in keys.iter().flatten() {
+                        e.inputs(&mut reads, &mut facts);
+                    }
+                    ord.iter().chain(pos).copied().collect()
+                }
+                Behavior::Places { places, lengths, start, at } => {
+                    for e in places.iter().chain(lengths).chain([start]) {
+                        e.inputs(&mut reads, &mut facts);
+                    }
+                    at.clone()
+                }
+                Behavior::Keep { scroll, starts, lengths, until, .. } => {
+                    for e in starts.iter().chain(lengths).chain([until]) {
+                        e.inputs(&mut reads, &mut facts);
+                    }
+                    vec![*scroll]
+                }
+                Behavior::Stick { scroll, until, shown, .. } => {
+                    until.inputs(&mut reads, &mut facts);
+                    shown.inputs(&mut reads, &mut facts);
+                    vec![*scroll]
+                }
+                Behavior::Gaze { x, y, center, rest, .. } => {
+                    for e in [&center.0, &center.1, &rest.0, &rest.1] {
+                        e.inputs(&mut reads, &mut facts);
+                    }
+                    vec![*x, *y]
+                }
+            };
+            facts.clear();
+            for r in &reads {
+                for w in &writes {
+                    if *r != w.0 {
+                        edges.push((*r, w.0));
+                    }
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let mut starts = vec![0u32; n + 1];
+        for (r, _) in &edges {
+            if let Some(s) = starts.get_mut(*r as usize + 1) {
+                *s += 1;
+            }
+        }
+        for k in 0..n {
+            starts[k + 1] += starts[k];
+        }
+        let feeds = edges.iter().filter(|(r, _)| (*r as usize) < n).map(|(_, w)| *w).collect();
+        (outside, starts, feeds)
+    }
+
+    fn prepare(scene: &Scene) {
+        let (outside, starts, feeds) = Self::work_out(scene);
+        if let Ok(mut p) = PREPARED_ONLOOKERS.lock() {
+            *p = Some((Self::scene_id(scene), outside, starts, feeds));
+        }
+    }
+
+    /// For this round: what it found the round before is forgotten (the drawing may read other things now).
+    fn begin(&mut self, scene: &Scene) {
+        let id = Self::scene_id(scene);
+        if self.of != id {
+            let made = PREPARED_ONLOOKERS.lock().ok().and_then(|mut p| p.take()).filter(|p| p.0 == id);
+            (self.outside, self.starts, self.feeds) = match made {
+                Some((_, o, s, f)) => (o, s, f),
+                None => Self::work_out(scene),
+            };
+            self.of = id;
+        }
+        self.answers.clear();
+    }
+
+    /// Whether something sees that property: the drawing read it (`drawn`), something
+    /// outside the drawing names it, or it feeds one of those through the behaviors.
+    fn seen(&mut self, prop: u32, drawn: &crate::scene::Seen) -> bool {
+        let Onlookers { outside, starts, feeds, answers, walked, stack, .. } = self;
+        if let Some(a) = answers.get(&prop) {
+            return *a;
+        }
+        // Not worked out for this scene's properties, or a drawing put together for fewer: seen.
+        let n = outside.len();
+        let mut answer = n == 0 || starts.len() != n + 1 || prop as usize >= n;
+        if !answer {
+            walked.clear();
+            stack.clear();
+            stack.push(prop);
+            walked.insert(prop);
+            while let Some(p) = stack.pop() {
+                let known = if p == prop { None } else { answers.get(&p).copied() };
+                if known == Some(true) || outside[p as usize] || drawn.read_prop(p as usize).unwrap_or(true) {
+                    answer = true;
+                    break;
+                }
+                // Already found unseen, with all it feeds.
+                if known == Some(false) {
+                    continue;
+                }
+                // Too far to follow: taken as seen.
+                if walked.len() > 50_000 {
+                    answer = true;
+                    break;
+                }
+                for &q in &feeds[starts[p as usize] as usize..starts[p as usize + 1] as usize] {
+                    if (q as usize) < n && walked.insert(q) {
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        answers.insert(prop, answer);
+        answer
     }
 }
 
@@ -9268,6 +9635,56 @@ fn cursor_place(scene: &Scene, s: &Sheet, p: (f32, f32)) -> (crate::platform::Cu
 /// the monitor's own.
 fn surface_rate(s: &crate::scene::Surface, c: Ctx) -> u32 {
     s.rate_while.iter().find(|(_, when)| when.is_true(c)).map_or(s.max_fps, |(low, _)| *low)
+}
+
+#[cfg(test)]
+mod onlookers_tests {
+    use super::*;
+
+    #[test]
+    fn props_named_are_found_across_pieces() {
+        use std::fmt::Write;
+        let mut named = vec![false; 20];
+        let mut w = NamesProps { named: &mut named, matched: 0, number: None };
+        for piece in ["Add(P(Prop", "Id(1", "2)), K(1.0)) PropId(3) PPropId(5) PropId(x) PropId(", "7) PropId(99)"] {
+            w.write_str(piece).unwrap();
+        }
+        let found: Vec<usize> = named.iter().enumerate().filter(|(_, n)| **n).map(|(k, _)| k).collect();
+        assert_eq!(found, vec![3, 5, 7, 12]);
+    }
+
+    #[test]
+    fn only_what_something_sees_counts() {
+        let (scene, _) = crate::language::read_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/unseen-motion.plm")).unwrap();
+        let prop = |name: &str| scene.props.iter().position(|p| p.0 == name).unwrap_or_else(|| panic!("no {name}")) as u32;
+        let mut w = Onlookers::default();
+        w.begin(&scene);
+        // A rule reads `angle`: it is seen whatever is drawn.
+        assert!(w.outside[prop("angle") as usize]);
+        for name in ["bob", "drift", "lid", "hidden", "chase"] {
+            assert!(!w.outside[prop(name) as usize], "{name} is named only by the drawing and the behaviors");
+        }
+        // What the drawing read: `bob` and `chase`.
+        let mut drawn = crate::scene::Seen::default();
+        drawn.reset(scene.facts.len(), scene.props.len());
+        drawn.prop(prop("bob") as usize);
+        drawn.prop(prop("chase") as usize);
+        assert!(w.seen(prop("bob"), &drawn));
+        assert!(w.seen(prop("drift"), &drawn), "the follow that chases it is drawn");
+        assert!(w.seen(prop("angle"), &drawn));
+        assert!(!w.seen(prop("lid"), &drawn));
+        assert!(!w.seen(prop("hidden"), &drawn));
+        // Another round, nothing drawn: only what the rule reads.
+        w.begin(&scene);
+        let mut nothing = crate::scene::Seen::default();
+        nothing.reset(scene.facts.len(), scene.props.len());
+        assert!(!w.seen(prop("bob"), &nothing));
+        assert!(!w.seen(prop("drift"), &nothing));
+        assert!(w.seen(prop("angle"), &nothing));
+        // A drawing put together for another scene (never reset for this one): taken as seen.
+        w.begin(&scene);
+        assert!(w.seen(prop("lid"), &crate::scene::Seen::default()));
+    }
 }
 
 #[cfg(test)]

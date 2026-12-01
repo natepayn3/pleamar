@@ -385,6 +385,11 @@ impl Seen {
     pub fn props(&self) -> impl Iterator<Item = usize> + '_ {
         Seen::each(&self.props)
     }
+    /// Whether that property was read; `None` if this was made for fewer properties
+    /// (it was never reset for the scene there is now).
+    pub fn read_prop(&self, k: usize) -> Option<bool> {
+        self.props.get(k >> 6).map(|w| w.get() >> (k & 63) & 1 == 1)
+    }
 }
 
 /// A child of an expression. Most of an expression's nodes are leaves —a constant, a

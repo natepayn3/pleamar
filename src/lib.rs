@@ -694,6 +694,8 @@ pub fn run_with(options: Vec<String>) {
     );
     // The scenes it brings in (G22): each also answers `--say` by its own name.
     let brought = scene.brought.clone();
+    // What the render would work out when it arrives (who reads what), worked out here.
+    crate::render::prepare_readers(&scene);
     let _ = to_render.send(ToRender::Scene(scene));
     crate::platform::watch_cursor(to_render.clone());
     // Reduced motion and the colour scheme, as the system says them, unless

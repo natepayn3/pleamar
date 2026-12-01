@@ -1,0 +1,22 @@
+// What moves on its own and who would see it (render.rs, `Onlookers`): `bob` is drawn, `drift` only
+// through the `follow` that chases it, `angle` is read by a rule, `lid` and `hidden` by nobody.
+scene UnseenMotion {
+    surface { size: 300, 120; kind: window; title: "unseen motion" }
+    fact armed = false
+    prop amp = 4
+    prop bob = 0
+    prop drift = 0
+    prop angle = 0
+    prop lid = 1
+    prop hidden = 0
+    prop chase = 0 ~gentle
+    wave bob = amp at 1.7
+    wave drift = 3 at 2
+    wave hidden = 2 at 3
+    spin angle by 0.9
+    blink lid every 2s..3s for 100ms
+    follow chase = drift * 2
+    box a { from: 20, 40 + bob; size: 40, 40; color: #888888 }
+    box b { from: 80 + chase, 40; size: 40, 40; color: #888888 }
+    on change floor(angle) { toggle armed }
+}
