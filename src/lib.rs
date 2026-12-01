@@ -1093,6 +1093,7 @@ fn quit() -> ! {
 /// those handlers (the film and the logic's children are finished above).
 fn leave(code: i32) -> ! {
     use std::io::Write;
+    platform::forget_sockets();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     #[cfg(unix)]

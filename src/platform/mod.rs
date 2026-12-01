@@ -682,6 +682,7 @@ pub fn listen_for_commands(scene: &str, receive: Commands) {
     }
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("display"));
+    sweep_dead_namesakes(&path, scene);
     let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) else { return };
     OWN_SOCKETS.lock().unwrap().push(path.clone());
     note_display();
@@ -815,6 +816,41 @@ pub fn display_here() -> Option<String> {
 pub fn shown_on(display: String) {
     *SHOWN_ON.lock().unwrap() = Some(display);
     note_display();
+}
+
+/// The `NAME-pid` sockets of scenes called like this one that are no longer
+/// there: one killed (`kill -9`, a crash, a session that went down) never
+/// reached its way out, and its socket stayed. A thousand and more were found
+/// in one runtime folder after some weeks. Only those that answer nobody go.
+#[cfg(unix)]
+fn sweep_dead_namesakes(own: &std::path::Path, scene: &str) {
+    let Some(dir) = own.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let prefix = format!("{scene}-");
+    for p in entries.filter_map(Result::ok).map(|e| e.path()) {
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        let named_so = stem.strip_prefix(&prefix).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+        if !named_so || p.extension().is_none_or(|x| x != "sock") || p == own {
+            continue;
+        }
+        if std::os::unix::net::UnixStream::connect(&p).is_err() {
+            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_file(p.with_extension("display"));
+        }
+    }
+}
+
+/// On the way out, the scene's sockets (and those of the scenes it brought
+/// in) go with it: before, each one that ended left its `.sock` and its
+/// `.display` behind, and the folder only grew.
+pub fn forget_sockets() {
+    #[cfg(unix)]
+    if let Ok(own) = OWN_SOCKETS.try_lock() {
+        for sock in own.iter() {
+            let _ = std::fs::remove_file(sock);
+            let _ = std::fs::remove_file(sock.with_extension("display"));
+        }
+    }
 }
 
 fn note_display() {
@@ -2025,6 +2061,29 @@ pub(crate) mod tests {
         assert!(say("../bar", "emit x").is_err());
         assert!(say("bar", "emit x\nquit").is_err());
         assert!(say("bar", &format!("emit {}", "x".repeat(4096))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sweep_tests {
+    #[test]
+    fn only_dead_namesakes_are_swept() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("pleamar-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n);
+        let _alive = UnixListener::bind(p("bar-11.sock")).unwrap();
+        drop(UnixListener::bind(p("bar-22.sock")).unwrap());
+        std::fs::write(p("bar-22.display"), "wayland-1").unwrap();
+        drop(UnixListener::bind(p("bar-nora.sock")).unwrap());
+        drop(UnixListener::bind(p("barra-33.sock")).unwrap());
+        drop(UnixListener::bind(p("bar.sock")).unwrap());
+        super::sweep_dead_namesakes(&p("bar.sock"), "bar");
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        // The living one, another scene's (`bar-nora`, `barra-…`), and its own stay.
+        assert_eq!(left, ["bar-11.sock", "bar-nora.sock", "bar.sock", "barra-33.sock"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
