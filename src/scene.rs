@@ -1529,6 +1529,11 @@ impl From<Color> for Paint {
         Paint::Color(c)
     }
 }
+impl From<Color> for Box<Paint> {
+    fn from(c: Color) -> Box<Paint> {
+        Box::new(Paint::Color(c))
+    }
+}
 
 /// Rotate, scale and move everything that comes after, around a point. It
 /// composes with any that were already there: the head rotates, and inside it an eye
@@ -1792,7 +1797,11 @@ pub fn color(r: f32, g: f32, b: f32) -> Color {
 // Every instruction takes as much room as the biggest kind of one: a text's style
 // (872 bytes) and a glass (480) made each 1440, a plain box too, and a settings page
 // of 10 000 instructions held 15 MB for them (pleamar#153). They are boxed: a few
-// hundred bytes each now, the style and the glass only where there is one.
+// hundred bytes each now, the style and the glass only where there is one. Then a
+// fill's paint and border, a field's and a picture's boxes and a solid's colour made
+// each 432 bytes, and ola's chat held 1.1 million of them (475 MB): those are boxed too,
+// so an instruction is as big as a transform or a text. A box prints as what it holds,
+// so the scene's `{:?}` (`examples/scene-fingerprint.rs`) did not change.
 pub enum Instr {
     /// Starts a body: from here on, shapes accumulate.
     Group { shadow: Option<Shadow> },
@@ -1801,7 +1810,7 @@ pub enum Instr {
     Shape { shape: Shape, fusion: Expr },
     /// Paints the accumulated body: shadow, fill, light and rim. With `glass_spec`, from
     /// 0 to 1, the fill turns into glass: translucent, and with the light on the edges.
-    Fill { paint: Paint, alpha: Expr, rim: Expr, light: Option<Light>, border: Option<(Expr, Color, Expr)>, glass_spec: Option<Box<Glass>> },
+    Fill { paint: Box<Paint>, alpha: Expr, rim: Expr, light: Option<Box<Light>>, border: Option<Box<(Expr, Color, Expr)>>, glass_spec: Option<Box<Glass>> },
     /// Everything that comes after is clipped to this shape, as well as to the ones
     /// that were already there (up to four). `None` removes the last one.
     Clip(Option<(Shape, f32)>),
@@ -1828,13 +1837,13 @@ pub enum Instr {
     /// effects inside it, so that the effects, which need the layer, get it.
     Fade(Expr),
     /// A loose shape, of a solid color.
-    Solid { shape: Shape, color: Color, alpha: Expr, glass_spec: Option<Box<Glass>> },
+    Solid { shape: Shape, color: Box<Color>, alpha: Expr, glass_spec: Option<Box<Glass>> },
     /// A box painted by one of the scene's own shaders: `target` is where
     /// (x, y, width, height), with `corner` rounding it. `values` are up to eight
     /// numbers and `colors` up to two, which the shader reads as `s.a`, `s.b`,
     /// `s.color` and `s.color2`. `time` and `pointer` only if the shader reads
     /// them: otherwise nothing changes and it is not painted again.
-    Shader { shader: u32, target: (Expr, Expr, Expr, Expr), corner: Expr, alpha: Expr, values: Vec<Expr>, colors: Vec<Color>, time: Option<Expr>, pointer: Option<(Expr, Expr)>, behind: bool },
+    Shader { shader: u32, target: Box<(Expr, Expr, Expr, Expr)>, corner: Expr, alpha: Expr, values: Vec<Expr>, colors: Vec<Color>, time: Option<Expr>, pointer: Option<Box<(Expr, Expr)>>, behind: bool },
     /// Text. `at` is the reference point and `anchor` which part of the text falls
     /// on it: (0, 0) the top left corner, (0.5, 0.5) the
     /// center. With `width` it is broken into lines; without it, it is a single one.
@@ -1852,21 +1861,21 @@ pub enum Instr {
     /// for a file's, `@brief.md`), and it is written and erased whole.
     /// `send:` on several lines: whether Enter sends (Shift+Enter writes the line
     /// break) or writes it (Ctrl+Enter sends); worked out every frame, not 0 is Enter.
-    Field { text: TextId, zone: &'static str, at: Point, width: Expr, style: Box<Style>, alpha: Expr, placeholder: Content, selection: Color, secret: bool, passive: bool, lines: u8, height: Option<Expr>, send: Expr, mentions: Option<Box<(Color, Option<Color>)>>, paste_to_logic: bool },
+    Field { text: TextId, zone: &'static str, at: Box<Point>, width: Expr, style: Box<Style>, alpha: Expr, placeholder: Box<Content>, selection: Box<Color>, secret: bool, passive: bool, lines: u8, height: Option<Expr>, send: Expr, mentions: Option<Box<(Color, Option<Color>)>>, paste_to_logic: bool },
     /// An image or an icon. With `tint`, its shape is painted in that color: what
     /// a symbolic icon wants.
     /// `cell`: the image is a sheet of pictures in a grid, and only one is
     /// drawn —which one (counted along the rows, from 0), and how many
     /// columns and rows the sheet has—.
     /// `fit`: 0 stretched to its box, 1 whole inside it, 2 cut to cover it (`IMAGE_FITS`).
-    Image { image: ImageId, target: (Expr, Expr, Expr, Expr), alpha: Expr, tint: Option<Color>, cell: Option<(Expr, Expr, Expr)>, fit: u8 },
+    Image { image: ImageId, target: Box<(Expr, Expr, Expr, Expr)>, alpha: Expr, tint: Option<Box<Color>>, cell: Option<Box<(Expr, Expr, Expr)>>, fit: u8 },
     /// Another program's window, from the compositor inside the scene
     /// (`windows`): what it last drew, stretched over `target` (x, y, width,
     /// height). `ask` is the size it is told to have; while the box travels on
     /// its springs, the window keeps its size and is only stretched.
     /// `maximized`: whether the scene has it maximized (`maximized: tile.$i == 1`), told to its
     /// compositor and by it to the program (language 0.12); `None`, the scene does not say.
-    Window { slot: usize, target: (Expr, Expr, Expr, Expr), alpha: Expr, ask: (Expr, Expr), maximized: Option<Expr> },
+    Window { slot: usize, target: Box<(Expr, Expr, Expr, Expr)>, alpha: Expr, ask: (Expr, Expr), maximized: Option<Expr> },
     /// A terminal (`terminal NAME`): a shell on a pty of its own, its screen
     /// drawn over `target` in cells of the font `family` at `px` (see
     /// `crate::terminal`). `run`: while it holds the shell lives, drawn or not;

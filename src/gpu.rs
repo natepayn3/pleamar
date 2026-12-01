@@ -3076,7 +3076,7 @@ impl DrawList {
                         e[1] = g.first as f32;
                         e[2] = g.n as f32;
                         e[3] = a;
-                        match paint {
+                        match &**paint {
                             Paint::Color(col) => e[8..11].copy_from_slice(&color(col)),
                             Paint::Gradient { radial, from, to, stops } => {
                                 e[15] = if *radial { 2.0 } else { 1.0 };
@@ -3102,7 +3102,7 @@ impl DrawList {
                         if let Some(l) = light {
                             e[20..23].copy_from_slice(&[l.amount, l.from_y.eval(c), l.height]);
                         }
-                        if let Some((thickness, col, shows)) = border {
+                        if let Some((thickness, col, shows)) = border.as_deref() {
                             e[23] = thickness.eval(c).max(0.0);
                             e[24..27].copy_from_slice(&color(col));
                             // In `glass3.z`, which nothing else of a body uses, how much of it does
@@ -3171,10 +3171,10 @@ impl DrawList {
                     if let Some(t) = next {
                         self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                     }
-                    let rgb = tint.as_ref().map(&color);
+                    let rgb = tint.as_deref().map(&color);
                     // One picture of a sheet: its piece of what the image takes in the atlas.
                     let mut uv = slot.uv();
-                    if let Some((which, columns, rows)) = cell {
+                    if let Some((which, columns, rows)) = cell.as_deref() {
                         let (columns, rows) = (columns.eval(c).round().max(1.0), rows.eval(c).round().max(1.0));
                         let which = which.eval(c).floor().rem_euclid(columns * rows);
                         let (x, y) = (which % columns, (which / columns).floor());
@@ -3283,7 +3283,7 @@ impl DrawList {
                     }
                     let tones: Vec<[f32; 3]> = colors.iter().map(&color).collect();
                     let t = time.as_ref().map_or(0.0, |e| e.eval(c));
-                    let (px, py) = pointer.as_ref().map_or((-1e6, -1e6), |(x, y)| (x.eval(c), y.eval(c)));
+                    let (px, py) = pointer.as_deref().map_or((-1e6, -1e6), |(x, y)| (x.eval(c), y.eval(c)));
                     let over = (px >= d[0] && px <= d[0] + d[2] && py >= d[1] && py <= d[1] + d[3]) as u8 as f32;
                     let corner = corner.eval(c).max(0.0);
                     let emitted_before = self.elements.len();
@@ -7363,7 +7363,7 @@ mod tests {
             [
                 Instr::Group { shadow: None },
                 Instr::Shape { shape, fusion: 0.0.into() },
-                Instr::Fill { paint: crate::scene::color(0.125, 0.125, 0.125).into(), alpha: 1.0.into(), rim: 0.0.into(), light: None, border, glass_spec: None },
+                Instr::Fill { paint: crate::scene::color(0.125, 0.125, 0.125).into(), alpha: 1.0.into(), rim: 0.0.into(), light: None, border: border.map(Box::new), glass_spec: None },
             ]
         };
         let instrs: Vec<Instr> = [

@@ -27,7 +27,7 @@ impl Script for Swarm {
                 Shape::circle((cx.into(), cy.into()), r + pulse * phase)
             };
             let t = k as f32 / n as f32;
-            e.paint(Instr::Solid { shape, color: color(0.35 + 0.5 * t, 0.85 - 0.3 * t, 0.75), alpha: 0.9.into(), glass_spec: None });
+            e.paint(Instr::Solid { shape, color: Box::new(color(0.35 + 0.5 * t, 0.85 - 0.3 * t, 0.75)), alpha: 0.9.into(), glass_spec: None });
         }
         e.behaviors = vec![Behavior::Wave { prop: pulse, frequency: 3.0, amplitude: 2.0.into() }];
         println!("swarm · {n} shapes");

@@ -1608,7 +1608,7 @@ pub fn sheet_images(scene: &crate::scene::Scene) -> Vec<(usize, (u32, u32))> {
     for i in &scene.instrs {
         if let Instr::Image { image, cell, .. } = i {
             let Some(g) = grids.get_mut(image.0 as usize) else { continue };
-            let this = cell.as_ref().and_then(|(_, c, r)| Some((c.constant()?.round().max(1.0) as u32, r.constant()?.round().max(1.0) as u32)));
+            let this = cell.as_deref().and_then(|(_, c, r)| Some((c.constant()?.round().max(1.0) as u32, r.constant()?.round().max(1.0) as u32)));
             *g = match (*g, this) {
                 (None, Some(t)) => Some(Some(t)),
                 (Some(Some(a)), Some(t)) if a == t => Some(Some(a)),

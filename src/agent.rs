@@ -176,7 +176,7 @@ impl Index {
             _ => *self.fields.get(z.id)?,
         };
         match scene.instrs.get(at) {
-            Some(Instr::Field { text, placeholder, secret, .. }) => Some((text.0 as usize, placeholder, *secret)),
+            Some(Instr::Field { text, placeholder, secret, .. }) => Some((text.0 as usize, &**placeholder, *secret)),
             _ => None,
         }
     }
@@ -240,9 +240,9 @@ fn role_with(scene: &Scene, z: &Zone, is_field: bool, (presses, drags, wheels): 
 /// The field a zone belongs to: its text, its placeholder and whether it is secret.
 pub fn field_of<'s>(scene: &'s Scene, z: &Zone) -> Option<(usize, &'s crate::scene::Content, bool)> {
     match scene.instrs.get(z.at) {
-        Some(Instr::Field { text, zone, placeholder, secret, .. }) if *zone == z.id => Some((text.0 as usize, placeholder, *secret)),
+        Some(Instr::Field { text, zone, placeholder, secret, .. }) if *zone == z.id => Some((text.0 as usize, &**placeholder, *secret)),
         _ => scene.instrs.iter().find_map(|i| match i {
-            Instr::Field { text, zone, placeholder, secret, .. } if *zone == z.id => Some((text.0 as usize, placeholder, *secret)),
+            Instr::Field { text, zone, placeholder, secret, .. } if *zone == z.id => Some((text.0 as usize, &**placeholder, *secret)),
             _ => None,
         }),
     }

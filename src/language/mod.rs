@@ -1162,7 +1162,8 @@ scene W {
             let props = settled(&scene, &facts);
             let c = Ctx { props: &props, facts: &facts, seen: None };
             scene.instrs.iter().filter_map(|i| match i {
-                Instr::Fill { paint: Paint::Color(_), alpha, .. } | Instr::Solid { alpha, .. } | Instr::Text { alpha, .. } => Some((alpha.eval(c) * 255.0).round()),
+                Instr::Fill { paint, alpha, .. } if matches!(**paint, Paint::Color(_)) => Some((alpha.eval(c) * 255.0).round()),
+                Instr::Solid { alpha, .. } | Instr::Text { alpha, .. } => Some((alpha.eval(c) * 255.0).round()),
                 _ => None,
             }).collect()
         };
@@ -1183,7 +1184,7 @@ scene W {
             let props = settled(&scene, &facts);
             let c = Ctx { props: &props, facts: &facts, seen: None };
             let of = |a: &Expr| (a.eval(c) * 255.0).round();
-            let bodies = scene.instrs.iter().filter_map(|i| match i { Instr::Fill { border: Some((_, _, a)), .. } => Some(of(a)), _ => None }).collect();
+            let bodies = scene.instrs.iter().filter_map(|i| match i { Instr::Fill { border: Some(b), .. } => Some(of(&b.2)), _ => None }).collect();
             let solids = scene.instrs.iter().filter_map(|i| match i { Instr::Solid { alpha, .. } => Some(of(alpha)), _ => None }).collect();
             (bodies, solids)
         };

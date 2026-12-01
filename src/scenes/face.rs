@@ -84,7 +84,7 @@ impl Script for Face {
         e.paint(Instr::Fill { paint: color(0.082, 0.086, 0.086).into(),
             alpha: 1.0.into(),
             rim: 0.05.into(),
-            light: Some(Light { amount: 0.03, from_y: (CY - R).into(), height: R * 2.0 }),
+            light: Some(Box::new(Light { amount: 0.03, from_y: (CY - R).into(), height: R * 2.0 })),
             border: None,
             glass_spec: None,
         });
@@ -107,13 +107,13 @@ impl Script for Face {
             half_size: (width * (0.5 * S), (eyes * (0.5 * S) * eyelid).max(1.6)),
             radius: width * (0.5 * S),
         };
-        e.paint(Instr::Solid { shape: pill(-1.0), color: white.clone(), alpha: shows(p_eyes + p_rec), glass_spec: None });
-        e.paint(Instr::Solid { shape: pill(1.0), color: white.clone(), alpha: shows(p_eyes.e()), glass_spec: None });
+        e.paint(Instr::Solid { shape: pill(-1.0), color: Box::new(white.clone()), alpha: shows(p_eyes + p_rec), glass_spec: None });
+        e.paint(Instr::Solid { shape: pill(1.0), color: Box::new(white.clone()), alpha: shows(p_eyes.e()), glass_spec: None });
 
         // rec · the right eye is the red disc, which grows as it comes in.
         e.paint(Instr::Solid {
             shape: Shape::circle((eye_x(1.0), eye_y(1.0)), p_rec * (6.5 * S)),
-            color: color(0.93, 0.23, 0.2),
+            color: Box::new(color(0.93, 0.23, 0.2)),
             alpha: shows(p_rec.e()), glass_spec: None,
         });
 
@@ -121,7 +121,7 @@ impl Script for Face {
         for side in [-1.0, 1.0] {
             e.paint(Instr::Solid {
                 shape: Shape::Arc { center: (eye_x(side), eye_y(side) + 2.5 * S), radius: (4.6 * S).into(), opening: 1.2.into(), thickness: (2.7 * S).into() },
-                color: white.clone(),
+                color: Box::new(white.clone()),
                 alpha: shows(p_happy.e()), glass_spec: None,
             });
         }
@@ -130,18 +130,18 @@ impl Script for Face {
         let amber = color(0.98, 0.76, 0.32);
         e.paint(Instr::Solid {
             shape: Shape::Rect { center: (CX.into(), cy.clone() - 4.0 * S), half_size: ((2.3 * S).into(), (7.0 * S).into()), radius: (2.3 * S).into() },
-            color: amber.clone(),
+            color: Box::new(amber.clone()),
             alpha: shows(p_alert.e()), glass_spec: None,
         });
-        e.paint(Instr::Solid { shape: Shape::circle((CX.into(), cy.clone() + 9.0 * S), 2.7 * S), color: amber, alpha: shows(p_alert.e()), glass_spec: None });
+        e.paint(Instr::Solid { shape: Shape::circle((CX.into(), cy.clone() + 9.0 * S), 2.7 * S), color: Box::new(amber), alpha: shows(p_alert.e()), glass_spec: None });
 
         // lens · a ring and its handle.
         let lx = CX + look.0.clone() - 2.5 * S;
         let ly = cy.clone() + look.1.clone() - 2.0 * S;
-        e.paint(Instr::Solid { shape: Shape::ring((lx.clone(), ly.clone()), 6.2 * S, 2.6 * S), color: white.clone(), alpha: shows(p_lens.e()), glass_spec: None });
+        e.paint(Instr::Solid { shape: Shape::ring((lx.clone(), ly.clone()), 6.2 * S, 2.6 * S), color: Box::new(white.clone()), alpha: shows(p_lens.e()), glass_spec: None });
         e.paint(Instr::Solid {
             shape: Shape::Segment { from: (lx.clone() + 5.4 * S, ly.clone() + 5.4 * S), to: (lx + 9.6 * S, ly + 9.6 * S), thickness: (2.9 * S).into() },
-            color: white.clone(),
+            color: Box::new(white.clone()),
             alpha: shows(p_lens.e()), glass_spec: None,
         });
         e.paint(Instr::Transform(None));

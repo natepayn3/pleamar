@@ -4170,7 +4170,7 @@ impl<'a> Compiler<'a> {
                 "ellipse" | "box" | "arc" | "line" | "path" => {
                     let f = self.shape(n, 0)?;
                     self.last_size = f.size;
-                    self.e.paint(Instr::Solid { shape: f.shape, color: f.color.unwrap_or_else(|| color(1.0, 1.0, 1.0)), alpha: f.opacity.unwrap_or(Expr::K(1.0)), glass_spec: f.glass_spec.map(Box::new) });
+                    self.e.paint(Instr::Solid { shape: f.shape, color: Box::new(f.color.unwrap_or_else(|| color(1.0, 1.0, 1.0))), alpha: f.opacity.unwrap_or(Expr::K(1.0)), glass_spec: f.glass_spec.map(Box::new) });
                 }
                 "text" => self.text(n)?,
                 "image" => self.image(n)?,
@@ -4686,7 +4686,7 @@ impl<'a> Compiler<'a> {
             None => alpha,
         };
         let alpha = if opaque(&body_alpha) { alpha } else { alpha * body_alpha };
-        self.e.paint(Instr::Fill { paint, alpha, rim, light, border, glass_spec: glass_spec.map(Box::new) });
+        self.e.paint(Instr::Fill { paint: Box::new(paint), alpha, rim, light: light.map(Box::new), border: border.map(Box::new), glass_spec: glass_spec.map(Box::new) });
         self.last_size = size;
         Ok(())
     }
@@ -5716,7 +5716,7 @@ impl<'a> Compiler<'a> {
             active: None, visible: shown, under: self.under.clone(), forced: true, cursor: Cursor::Text, cursor_when: None, carries: None, carry_icon: None, label, reach, within: None, told: None, handle: None, yields: None,
         });
         self.last_size = Some((width.clone(), height));
-        self.e.paint(Instr::Field { text, zone: interned(&zone), at, width, style: style.into(), alpha, placeholder, selection, secret, passive, lines, height: height_of, send, mentions: mentions.map(Box::new), paste_to_logic });
+        self.e.paint(Instr::Field { text, zone: interned(&zone), at: Box::new(at), width, style: style.into(), alpha, placeholder: Box::new(placeholder), selection: Box::new(selection), secret, passive, lines, height: height_of, send, mentions: mentions.map(Box::new), paste_to_logic });
         Ok(())
     }
 
@@ -5848,7 +5848,7 @@ impl<'a> Compiler<'a> {
         let (affine, strokes, _) = self.placed_figure(n)?;
         self.e.paint(Instr::Transform(Some(affine)));
         for (shape, color, alpha) in strokes {
-            self.e.paint(Instr::Solid { shape, color, alpha, glass_spec: None });
+            self.e.paint(Instr::Solid { shape, color: Box::new(color), alpha, glass_spec: None });
         }
         self.e.paint(Instr::Transform(None));
         Ok(())
@@ -5914,7 +5914,7 @@ impl<'a> Compiler<'a> {
             }
             None => 0,
         };
-        self.e.paint(Instr::Image { image, target: (x, y, w, h), alpha, tint, cell, fit });
+        self.e.paint(Instr::Image { image, target: Box::new((x, y, w, h)), alpha, tint: tint.map(Box::new), cell: cell.map(Box::new), fit });
         Ok(())
     }
 
@@ -6025,7 +6025,7 @@ impl<'a> Compiler<'a> {
         // a surface of its own, or in a monitor's copy, reads it as the rules do.
         let here = |n: &str| self.scopes.iter().rev().find_map(|e| e.exprs.get(n)).cloned().unwrap_or_else(|| self.facts[n].e());
         let pointer = u.pointer.then(|| (here("pointer.x"), here("pointer.y")));
-        self.e.paint(Instr::Shader { shader: k, target: (x, y, w, h), corner, alpha, values, colors, time, pointer, behind: u.behind });
+        self.e.paint(Instr::Shader { shader: k, target: Box::new((x, y, w, h)), corner, alpha, values, colors, time, pointer: pointer.map(Box::new), behind: u.behind });
         Ok(())
     }
 
@@ -8456,12 +8456,12 @@ impl<'a> Compiler<'a> {
 
         if let (Some(k), Some((w, color, alpha))) = (border_slot, border) {
             let rect = Shape::Rect { center: (size.0.clone() * 0.5, size.1.clone() * 0.5), half_size: (size.0.clone() * 0.5, size.1.clone() * 0.5), radius: corner.clone() };
-            self.e.instrs[k] = Instr::Solid { shape: rect.stroke(w), color, alpha, glass_spec: None };
+            self.e.instrs[k] = Instr::Solid { shape: rect.stroke(w), color: Box::new(color), alpha, glass_spec: None };
         }
         if let (Some(k), Some(color)) = (background_slot, fill) {
             self.e.instrs[k] = Instr::Solid {
                 shape: Shape::Rect { center: (size.0.clone() * 0.5, size.1.clone() * 0.5), half_size: (size.0.clone() * 0.5, size.1.clone() * 0.5), radius: corner },
-                color,
+                color: Box::new(color),
                 alpha: fill_alpha,
                 glass_spec: fill_glass.map(Box::new),
             };
@@ -9442,7 +9442,7 @@ impl<'a> Compiler<'a> {
         // is not over the window.
         let picture = matches!((&ask.0, &ask.1), (Expr::K(a), Expr::K(b)) if *a < 0.0 && *b < 0.0);
         if picture {
-            self.e.paint(Instr::Window { slot, target: (x, y, w, h), alpha, ask, maximized: None });
+            self.e.paint(Instr::Window { slot, target: Box::new((x, y, w, h)), alpha, ask, maximized: None });
             return Ok(());
         }
         let zone = self.declare_zone(&local);
@@ -9466,7 +9466,7 @@ impl<'a> Compiler<'a> {
             handle: None,
             yields: None,
         });
-        self.e.paint(Instr::Window { slot, target: (x, y, w, h), alpha, ask, maximized });
+        self.e.paint(Instr::Window { slot, target: Box::new((x, y, w, h)), alpha, ask, maximized });
         Ok(())
     }
 

@@ -42,7 +42,7 @@ impl Script for Island {
         // The drop's pilot light, which pulses by itself.
         e.paint(Instr::Solid {
             shape: Shape::circle((drop_x, drop_y.into()), 4.5 + pulse),
-            color: color(0.95, 0.36, 0.32),
+            color: Box::new(color(0.95, 0.36, 0.32)),
             alpha: drop.e().smoothstep(0.6, 1.0), glass_spec: None,
         });
 
@@ -61,14 +61,14 @@ impl Script for Island {
             alpha: 0.95.into(), measure: None });
         // And next to it, the icon of whatever is playing. Finding it is the platform's business.
         let icon = e.image(ImageSource::Icon("firefox".into()), 28, 28);
-        e.paint(Instr::Image { image: icon, target: ((CX - OPEN.0 * 0.5 + 22.0).into(), (TOP + 10.0).into(), 28.0.into(), 28.0.into()), alpha: t.clone(), tint: None, cell: None, fit: 0 });
+        e.paint(Instr::Image { image: icon, target: Box::new(((CX - OPEN.0 * 0.5 + 22.0).into(), (TOP + 10.0).into(), 28.0.into(), 28.0.into())), alpha: t.clone(), tint: None, cell: None, fit: 0 });
         let left = CX - OPEN.0 * 0.5;
         e.paint(Instr::Text { content: Content::Literal("Tycho — Awake".into()), at: ((left + 26.0).into(), (TOP + 58.0).into()), anchor: (0.0, 0.5), width: Some(250.0.into()), style: (Style::new(16.0, white.clone()).weight(500).lines(1)).into(), alpha: t.clone(), measure: None });
         e.paint(Instr::Text { content: Content::Literal("Now playing".into()), at: ((left + OPEN.0 - 26.0).into(), (TOP + 24.0).into()), anchor: (1.0, 0.5), width: None, style: (Style::new(12.5, white.clone())).into(), alpha: t.clone() * 0.55, measure: None });
         e.paint(Instr::Text { content: Content::Live(elapsed), at: ((left + OPEN.0 - 26.0).into(), (TOP + 76.0).into()), anchor: (1.0, 0.5), width: None, style: (Style::new(12.5, white)).into(), alpha: t.clone() * 0.6, measure: None });
         e.paint(Instr::Solid {
             shape: Shape::Rect { center: ((CX - 60.0).into(), (TOP + 76.0).into()), half_size: (130.0.into(), 1.5.into()), radius: 1.5.into() },
-            color: color(0.62, 0.84, 0.74),
+            color: Box::new(color(0.62, 0.84, 0.74)),
             alpha: t, glass_spec: None,
         });
         e.paint(Instr::Clip(None));
