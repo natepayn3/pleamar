@@ -7,6 +7,7 @@
 
 mod compiler;
 pub mod libs;
+pub mod rows;
 mod figure;
 mod tokens;
 mod tree;

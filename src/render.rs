@@ -1100,7 +1100,50 @@ pub fn run(
                     tails.iter_mut().for_each(crate::agent::Follow::lost);
                     let old_facts: std::collections::HashMap<&str, f32> = scene.facts.iter().map(|h| h.0).zip(facts.iter().copied()).collect();
                     facts = fresh.facts.iter().map(|(n, initial)| old_facts.get(n).copied().unwrap_or(*initial)).collect();
-                    inside = vec![false; fresh.zones.len()];
+                    // What is held by a zone's, a text's or an instruction's place —pressed,
+                    // dragged, typed in, selected— is found again by its name: a scene read
+                    // again with more rows (`language::rows`) has the places after those rows
+                    // moved, and a saved one may have them moved too. Not found, it is let go.
+                    {
+                        let held = drag.is_some() || handle_held.is_some() || carry_tried.is_some() || last_click.is_some() || (fresh.rows.grown && inside.contains(&true));
+                        let zone_named: std::collections::HashMap<&str, usize> =
+                            if held { fresh.zones.iter().enumerate().rev().map(|(k, z)| (z.id, k)).collect() } else { Default::default() };
+                        let zone_again = |k: usize| scene.zones.get(k).and_then(|z| zone_named.get(z.id).copied());
+                        drag = drag.and_then(|(k, p, t)| Some((zone_again(k)?, p, t)));
+                        handle_held = handle_held.and_then(zone_again);
+                        carry_tried = carry_tried.and_then(zone_again);
+                        last_click = last_click.and_then(|(k, t, p)| Some((zone_again(k)?, t, p)));
+                        // More rows made: what the pointer is over stays so (its hover does not
+                        // go out and come in again).
+                        let was_inside = std::mem::take(&mut inside);
+                        inside = vec![false; fresh.zones.len()];
+                        if fresh.rows.grown {
+                            for k in was_inside.iter().enumerate().filter(|(_, i)| **i).map(|(k, _)| k) {
+                                if let Some(n) = zone_again(k) {
+                                    inside[n] = true;
+                                }
+                            }
+                        }
+                        let text_again = |k: usize| scene.texts.get(k).and_then(|t| fresh.texts.iter().position(|n| n.0 == t.0));
+                        for e in [&mut editing, &mut parked] {
+                            if let Some(f) = e.as_ref().map(|e| text_again(e.field)) {
+                                match f {
+                                    Some(f) => e.as_mut().unwrap().field = f,
+                                    None => *e = None,
+                                }
+                            }
+                        }
+                        // A selected text: still the same instruction where it was.
+                        if let Some(s) = &selection {
+                            let same = match (scene.instrs.get(s.at), fresh.instrs.get(s.at)) {
+                                (Some(a), Some(b)) => format!("{a:?}") == format!("{b:?}"),
+                                _ => false,
+                            };
+                            if !same {
+                                selection = None;
+                            }
+                        }
+                    }
                     was_live = vec![false; fresh.zones.len()];
                     follows = Follows::default();
                     warning = None;
@@ -2234,6 +2277,11 @@ pub fn run(
                     return;
                 }
             }
+        }
+        // A list went past the rows its `for`s made (`language::rows`): the scene is read
+        // again with more, and comes back as a `ToRender::Scene`.
+        if !scene.rows.cut.is_empty() {
+            crate::scenes::from_file::grow_rows(&scene, &facts, &op.to_self, &to_logic);
         }
         // ── an agent's hand ─────────────────────────────────────
         // What a `hints` pick answered is written where the log is, as a press by

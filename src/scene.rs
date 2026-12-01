@@ -2932,6 +2932,30 @@ pub struct Scene {
     /// The scene's `time`, when only its shaders read it: it stands still
     /// while none of them is drawn, so the scene can rest.
     pub shader_clock: Option<PropId>,
+    /// The `for`s over a big model that made only the rows their list has reached
+    /// (`language::rows`): when one goes past them, the scene is read again with more.
+    pub rows: Rows,
+}
+
+/// The rows not made yet of a scene read from a file (`language::rows`).
+#[derive(Clone, Debug, Default)]
+pub struct Rows {
+    /// The scene's file, to read it again with more rows. Empty: every row was made.
+    pub path: String,
+    pub cut: Vec<RowsMade>,
+    /// It was read again because a list went past its rows (not saved): the render keeps
+    /// what the pointer is over as it was.
+    pub grown: bool,
+}
+
+/// A model whose `for`s made fewer rows than it holds.
+#[derive(Clone, Debug)]
+pub struct RowsMade {
+    pub model: String,
+    /// Its `count`: past `made`, the scene wants more rows.
+    pub count: FactId,
+    pub made: usize,
+    pub capacity: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3954,7 +3978,9 @@ mod sizes {
     /// big and seldom there goes in a box.
     #[test]
     fn an_instruction_stays_small() {
-        assert!(std::mem::size_of::<super::Instr>() <= 448, "Instr is {} bytes", std::mem::size_of::<super::Instr>());
+        // 432 bytes until a fill's paint, light and border, a solid's colour and a field's, a
+        // picture's, a shader's and a window's big parts were boxed: ola's chat held 1.1 million.
+        assert!(std::mem::size_of::<super::Instr>() <= 240, "Instr is {} bytes", std::mem::size_of::<super::Instr>());
         assert!(std::mem::size_of::<super::Style>() <= 384, "Style is {} bytes", std::mem::size_of::<super::Style>());
     }
 

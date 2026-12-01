@@ -8619,8 +8619,10 @@ impl<'a> Compiler<'a> {
                     }
                     _ => None,
                 };
+                // Only the rows its list has reached (`rows`); a window the layout works out has its own.
+                let made = if auto.is_none() { self.rows_made(&model, capacity, &from) } else { capacity };
                 let from = auto.clone().unwrap_or(from);
-                for k in 0..capacity {
+                for k in 0..made {
                     let mut it = self.for_iteration(&var, &model, k, &from, keyed);
                     match &auto {
                         Some(first) => {
@@ -9707,10 +9709,27 @@ impl<'a> Compiler<'a> {
         env
     }
 
+    /// How many rows a `for` over `model` makes: in a scene read from a file, a big model's
+    /// `for` makes the ones its list has reached so far (`rows`), and the scene says so.
+    /// One that starts further on (`from`) is a window over its list: all of them.
+    fn rows_made(&mut self, model: &str, capacity: usize, from: &Expr) -> usize {
+        if !matches!(from, Expr::K(z) if *z == 0.0) || !self.e.models.iter().any(|m| m.name == model) {
+            return capacity;
+        }
+        let made = super::rows::rows_for(model, capacity);
+        if made < capacity {
+            let Some(count) = self.facts.get(&format!("{model}.count")).copied() else { return capacity };
+            if !self.e.rows.cut.iter().any(|r| r.model == model) {
+                self.e.rows.cut.push(crate::scene::RowsMade { model: model.to_owned(), count, made, capacity });
+            }
+        }
+        made
+    }
+
     /// A loose `for`, outside a stack: each iteration is painted where it says, if it exists.
     fn for_loop(&mut self, n: &'a Node, c: &mut Cur) -> R<()> {
         let (var, model, capacity, from, keyed) = self.for_head(c)?;
-        for k in 0..capacity {
+        for k in 0..self.rows_made(&model, capacity, &from) {
             let mark = self.rules.len();
             let env = self.for_iteration(&var, &model, k, &from, keyed);
             let is_present = env.visible.clone().unwrap();

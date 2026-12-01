@@ -37,8 +37,89 @@ pub fn files_read(path: &str) -> Vec<std::path::PathBuf> {
     FILES.lock().unwrap().as_ref().filter(|(p, _)| p == path).map(|(_, f)| f.clone()).unwrap_or_default()
 }
 
+/// A reading of the scene at `path` whose big lists make the rows they have reached
+/// (`language::rows`): the scene says which, and where to read it again with more.
+/// If it does not read so —something names a row not made yet— it is read with all of them,
+/// from then on.
+fn read_file(path: &str) -> Result<(Scene, Vec<std::path::PathBuf>), String> {
+    let (r, cut) = crate::language::rows::reading(path, || crate::language::read_file(path));
+    match r {
+        Ok((mut e, files)) => {
+            if cut {
+                e.rows.path = path.to_owned();
+            }
+            Ok((e, files))
+        }
+        Err(_) if cut => {
+            let r = crate::language::read_file(path);
+            if r.is_ok() {
+                crate::language::rows::all(path);
+                println!("rows   · {path} does not read with only the first rows of its lists: all of them are made");
+            }
+            r
+        }
+        Err(m) => Err(m),
+    }
+}
+
+/// Held while the scene is read again and sent (a save, more rows): what is sent last is
+/// what was read last.
+static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// A reading with more rows is on its way.
+static GROWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// After the render takes in what arrived: if a list went past the rows its `for`s made
+/// (`Scene::rows`), the scene is read again with more on a thread of its own and sent as a
+/// saved one is. What has a name carries on (`render`'s `ToRender::Scene`); rows made are kept.
+pub fn grow_rows(scene: &Scene, facts: &[f32], to_render: &Sender<ToRender>, to_logic: &Sender<Event>) {
+    if scene.rows.path.is_empty() {
+        return;
+    }
+    let path = &scene.rows.path;
+    let mut more: Vec<(String, usize)> = Vec::new();
+    for r in &scene.rows.cut {
+        let count = facts.get(r.count.0 as usize).copied().unwrap_or(0.0).max(0.0) as usize;
+        if count > r.made {
+            let rows = crate::language::rows::grown(r.made, count, r.capacity);
+            // Asked for already (its reading is on its way, or failed): not again.
+            if crate::language::rows::wanted(path, &r.model) < rows {
+                more.push((r.model.clone(), rows));
+            }
+        }
+    }
+    if more.is_empty() || GROWING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    for (model, rows) in &more {
+        crate::language::rows::want(path, model, *rows);
+    }
+    let (path, to_render, to_logic) = (path.clone(), to_render.clone(), to_logic.clone());
+    let said: Vec<String> = more.iter().map(|(m, n)| format!("{m} {n}")).collect();
+    let spawned = std::thread::Builder::new().name("rows".into()).spawn(move || {
+        {
+            let _turn = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let t0 = std::time::Instant::now();
+            match read_file(&path) {
+                Ok((mut e, _)) => {
+                    e.shrink();
+                    e.rows.grown = true;
+                    println!("rows   · more rows made ({}): read again in {:.0} ms", said.join(", "), t0.elapsed().as_secs_f32() * 1000.0);
+                    let _ = to_logic.send(new_scene(&e));
+                    crate::render::prepare_readers(&e);
+                    let _ = to_render.send(ToRender::Scene(e));
+                }
+                Err(m) => eprintln!("rows   · the scene could not be read again with more rows ({}):\n{m}", said.join(", ")),
+            }
+        }
+        GROWING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        GROWING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn compile(path: &str) -> Result<Scene, String> {
-    let (mut e, mut files) = crate::language::read_file(path)?;
+    let (mut e, mut files) = read_file(path)?;
     e.shrink();
     crate::alloc_report::say(&format!("the scene read ({} properties, {} instructions)", e.props.len(), e.instrs.len()), &[]);
     files.extend(e.attachments.iter().cloned());
@@ -393,8 +474,10 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
                 let read_as = now.clone();
                 let watched_before = watched.clone();
                 let t0 = std::time::Instant::now();
-                match crate::language::read_file(&path) {
-                    Ok((e, files)) => {
+                let turn = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match read_file(&path) {
+                    Ok((mut e, files)) => {
+                        e.shrink();
                         note_plugins(&path, &e);
                         println!("reload · {path} read in {:.1} ms{}", t0.elapsed().as_secs_f32() * 1000.0, if files.len() > 1 { format!(" · with {} more files", files.len() - 1) } else { String::new() });
                         // It may import other things now.
@@ -413,6 +496,7 @@ pub fn watch(path: String, to_render: Sender<ToRender>, to_logic: Sender<Event>)
                         let _ = to_render.send(ToRender::ReloadError(Some(m)));
                     }
                 }
+                drop(turn);
                 // The same files: what they said when read, so a later write is seen. Others now
                 // (it imports something new): their dates as they are.
                 last = if watched == watched_before { read_as } else { date(&watched) };
@@ -1222,6 +1306,105 @@ scene Headed {
             }
             assert_eq!(arrived, ["scene", "logic"], "round {k}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a scene compiles to, list by list, as `examples/scene-fingerprint.rs` reads it.
+    fn compiled(s: &crate::scene::Scene) -> String {
+        format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            s.props, s.instrs, s.behaviors, s.prop_aliases, s.zones, s.zblocks, s.zone_springs, s.texts, s.facts, s.rules, s.models, s.spans, s.pages
+        )
+    }
+
+    const ROWS: &str = "scene Rows {
+    surface { size: 320, 320 }
+    model said max 100 { id: number; h: number; text: text }
+    model dots max 80 { x: number }
+    model few max 30 { x: number }
+    column chat { at: 10, 10; view: 300, 300; gap: 4; stick: end; keep: visible
+        box head { size: 300, 40; color: #5a4033 }
+        for m in said key m.id {
+            column bub { padding: 8; corner: 10; fill: #33405a
+                text m.text { width: 280; size: 12; color: #ffffff }
+                group { size: 280, 24
+                    zone box hit { from: 0, 0; size: 280, 24; label: m.text }
+                }
+            }
+        }
+        box foot { size: 300, 20; color: #335a40 }
+    }
+    for d in dots {
+        ellipse { at: d.x, 5; radius: 2; color: #ffffff }
+    }
+    for f in few {
+        ellipse { at: f.x, 9; radius: 2; color: #ffffff }
+    }
+}
+";
+
+    /// A `for` over a big model makes the rows its list reached (`language::rows`), and
+    /// read with all of them it is the scene read as before, list by list.
+    #[test]
+    fn a_big_list_makes_its_first_rows_and_all_of_them_when_asked() {
+        let dir = std::env::temp_dir().join(format!("pleamar-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows.plm");
+        std::fs::write(&path, ROWS).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let (lazy, _) = super::read_file(&path).unwrap();
+        let (all, _) = crate::language::read_file(&path).unwrap();
+        assert_eq!(lazy.rows.path, path);
+        let cut: Vec<(&str, usize, usize)> = lazy.rows.cut.iter().map(|r| (r.model.as_str(), r.made, r.capacity)).collect();
+        let first = crate::language::rows::FIRST;
+        assert_eq!(cut, vec![("said", first, 100), ("dots", first, 80)]);
+        assert!(lazy.instrs.len() < all.instrs.len() && lazy.zones.len() < all.zones.len() && lazy.props.len() < all.props.len());
+        // Facts and texts are the model's, every record of it: the logic sees no change.
+        assert_eq!(format!("{:?}{:?}", lazy.facts, lazy.texts), format!("{:?}{:?}", all.facts, all.texts));
+        // The rows made are named as before.
+        let ids: std::collections::HashSet<&str> = all.zones.iter().map(|z| z.id).collect();
+        assert!(lazy.zones.iter().all(|z| ids.contains(z.id)));
+        assert!(lazy.zones.iter().any(|z| z.id == format!("hit#m{}", first - 1)) && !lazy.zones.iter().any(|z| z.id == format!("hit#m{first}")));
+        // Asked for all of them: the same scene as read with no limit.
+        crate::language::rows::want(&path, "said", 100);
+        crate::language::rows::want(&path, "dots", 80);
+        let (grown, _) = super::read_file(&path).unwrap();
+        assert!(grown.rows.cut.is_empty() && grown.rows.path.is_empty());
+        assert!(compiled(&grown) == compiled(&all), "read with all its rows, the scene is not the one read as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list that goes past its rows asks for the scene again, with room to grow, and it comes
+    /// as a saved one does, with its facts and texts as they were named.
+    #[test]
+    fn a_list_past_its_rows_brings_the_scene_again_with_more() {
+        let dir = std::env::temp_dir().join(format!("pleamar-rows-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grow.plm");
+        std::fs::write(&path, ROWS).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let (lazy, _) = super::read_file(&path).unwrap();
+        let first = crate::language::rows::FIRST;
+        let mut facts: Vec<f32> = lazy.facts.iter().map(|f| f.1).collect();
+        let (to_render, from_rows) = std::sync::mpsc::channel();
+        let (to_logic, logic) = std::sync::mpsc::channel();
+        // Not past them yet: nothing.
+        facts[lazy.rows.cut[0].count.0 as usize] = first as f32;
+        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        assert!(from_rows.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        facts[lazy.rows.cut[0].count.0 as usize] = (first + 1) as f32;
+        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        let grown = match from_rows.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(crate::scene::ToRender::Scene(e)) => e,
+            _ => panic!("no scene with more rows came"),
+        };
+        assert!(matches!(logic.try_recv(), Ok(crate::scene::Event::NewScene(..))));
+        assert!(grown.rows.grown);
+        let made: Vec<(&str, usize)> = grown.rows.cut.iter().map(|r| (r.model.as_str(), r.made)).collect();
+        assert_eq!(made, vec![("said", crate::language::rows::grown(first, first + 1, 100)), ("dots", first)]);
+        // Asked once: the same facts again ask for nothing more.
+        super::grow_rows(&lazy, &facts, &to_render, &to_logic);
+        assert!(from_rows.recv_timeout(std::time::Duration::from_millis(300)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

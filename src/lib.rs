@@ -316,6 +316,11 @@ fn args(given: Vec<String>) -> Args {
                         for (root, m) in language::libs::libraries_read(&scenes::from_file::files_read(&path)) {
                             println!("lib {} {} ← {}", m.name, m.version, root.display());
                         }
+                        // The big lists that make their rows as they grow (`language::rows`).
+                        if !e.rows.cut.is_empty() {
+                            let said: Vec<String> = e.rows.cut.iter().map(|r| format!("{} {} of {}", r.model, r.made, r.capacity)).collect();
+                            println!("rows   · made at first, more as the list grows (PLEAMAR_ROWS=all makes them all): {}", said.join(", "));
+                        }
                         if errors.is_empty() {
                             println!("{path}: ok · {} properties, {} instructions, {} layers, {} rules, {} zones, {} gestures{}", e.props.len(), e.instrs.len(), e.layers.len(), e.rules.len(), e.zones.len(), e.gestures.len(), if warnings.is_empty() { String::new() } else { format!(" · {} warnings", warnings.len()) });
                             0
