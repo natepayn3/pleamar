@@ -1,0 +1,16 @@
+// expect: ok
+// A video played in the scene: its picture is an image like any other, and
+// where it is, a bar, with no logic at all.
+scene Video {
+    surface { size: 660, 400; kind: window; title: "Video" }
+    permissions { services: "video", "video.*" }
+    service video as v { picture: text; loaded: bool; has_sound: bool; playing: bool; position: number; duration: number; ended: bool; error: text; speed: number; audio_tracks: number; audio_track: number; audio_name: text; subtitles: number; subtitle: number; subtitle_name: text }
+    // A dot that says it has sound, once it is open; why it is not, otherwise.
+    ellipse { at: 650, 392; radius: 4; color: if(v.has_sound, #9ed6bd, #f5f7f5); opacity: if(v.loaded, 1, 0) }
+    text "{v.error}" { at: 10, 392; anchor: left center; size: 11; color: #f5f7f5; opacity: if(v.loaded, 0, 1) }
+    image screen = from v.picture, 640, 360
+    image screen { at: 10, 10; size: 640, 360 }
+    box { from: 10, 380; size: 640 * v.position / max(v.duration, 1), 4; corner: 2; color: #9ed6bd }
+    //  How fast, and which sound and subtitles, when there is a choice.
+    text "{v.speed}× · {v.audio_name} ({v.audio_track + 1} of {v.audio_tracks}) · {v.subtitle_name}" { at: 10, 392; anchor: left center; size: 11; color: #f5f7f5; opacity: if(v.audio_tracks > 1 or v.subtitles > 0 or v.subtitle >= 0, 1, 0) }
+}

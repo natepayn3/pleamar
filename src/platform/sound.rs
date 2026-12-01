@@ -84,6 +84,9 @@ pub struct Tone {
 
 enum Order {
     Play(u32, Arc<Clip>, How),
+    /// A stream that is not a file read once: a video's sound, written as it is decoded.
+    Feed(Arc<Feed>),
+    Unfeed(Arc<Feed>),
     /// `None`: everything.
     Stop(Option<u32>),
     Volume(f32),
@@ -111,6 +114,45 @@ struct Mixer {
 }
 
 static MIXER: Mutex<Option<Mixer>> = Mutex::new(None);
+
+/// Sound that arrives as it is made (a video's, `super::video`): two channels
+/// at `RATE`, interleaved. What is mixed is counted, and that count is the clock
+/// the pictures are shown by: they keep to what is heard, not the other way round.
+#[derive(Default)]
+pub struct Feed {
+    pub samples: Mutex<std::collections::VecDeque<i16>>,
+    /// Frames taken from it so far: sent to the server, heard `LATENCY` later.
+    pub taken: std::sync::atomic::AtomicU64,
+    /// Held: nothing is taken from it (silence goes out instead), so the clock stops.
+    pub held: std::sync::atomic::AtomicBool,
+    /// How loud, times 1000 (an atomic float is not to be had).
+    pub volume: std::sync::atomic::AtomicU32,
+}
+
+impl Feed {
+    pub fn new() -> Feed {
+        Feed { volume: std::sync::atomic::AtomicU32::new(1000), ..Feed::default() }
+    }
+    /// What has been heard of it, in seconds, as near as can be told: what was sent, less what still waits in the server.
+    pub fn heard(&self) -> f64 {
+        let sent = self.taken.load(std::sync::atomic::Ordering::Relaxed) as f64 / RATE as f64;
+        (sent - LATENCY.as_secs_f64()).max(0.0)
+    }
+}
+
+/// Starts mixing a feed in, until `unfeed`.
+pub fn feed(f: Arc<Feed>) {
+    with_mixer(|m| m.orders.send(Order::Feed(f)).is_ok());
+}
+
+pub fn unfeed(f: &Arc<Feed>) {
+    if let Some(m) = MIXER.lock().unwrap().as_ref() {
+        let _ = m.orders.send(Order::Unfeed(f.clone()));
+    }
+}
+
+/// The rate a feed is to be written at.
+pub const FEED_RATE: u32 = RATE;
 
 fn with_mixer<T>(f: impl FnOnce(&mut Mixer) -> T) -> T {
     let mut m = MIXER.lock().unwrap();
@@ -295,31 +337,68 @@ fn synth(t: &Tone) -> Clip {
 
 /// The mixer's thread: asleep until something is asked to sound, then a
 /// stream to the server for as long as there is something to play.
+/// What is sounding: the clips and tones, and the feeds.
+#[derive(Default)]
+struct Playing {
+    voices: Vec<Voice>,
+    feeds: Vec<Arc<Feed>>,
+}
+
+impl Playing {
+    fn is_empty(&self) -> bool {
+        self.voices.is_empty() && self.feeds.is_empty()
+    }
+}
+
 fn run(orders: Receiver<Order>) {
-    let mut voices: Vec<Voice> = Vec::new();
+    let mut playing = Playing::default();
     let mut loud = 1.0f32;
     let mut failed = false;
     loop {
         // Nothing sounds: wait for an order, however long it takes.
-        if voices.is_empty() {
+        if playing.is_empty() {
             match orders.recv() {
-                Ok(o) => take(&mut voices, &mut loud, o),
+                Ok(o) => take(&mut playing, &mut loud, o),
                 Err(_) => return,
             }
             continue;
         }
-        if let Err(e) = stream(&orders, &mut voices, &mut loud) {
+        if let Err(e) = stream(&orders, &mut playing, &mut loud) {
             // Said once: a machine with no sound server asks for it again at every jump.
             if !std::mem::replace(&mut failed, true) {
                 eprintln!("sound  · {e}: nothing will be heard");
             }
-            voices.clear();
+            playing.voices.clear();
+            // A feed with no server to go to is still let run, by the wall clock: the
+            // pictures of a video do not stop for want of its sound.
+            if !playing.feeds.is_empty() {
+                std::thread::sleep(LATENCY);
+                let frames = (RATE as f64 * LATENCY.as_secs_f64()) as usize;
+                for f in &playing.feeds {
+                    if !f.held.load(std::sync::atomic::Ordering::Relaxed) {
+                        let mut s = f.samples.lock().unwrap();
+                        let n = frames.min(s.len() / 2);
+                        s.drain(..n * 2);
+                        f.taken.fetch_add(frames as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                while let Ok(o) = orders.try_recv() {
+                    take(&mut playing, &mut loud, o);
+                }
+            }
         }
     }
 }
 
-fn take(voices: &mut Vec<Voice>, loud: &mut f32, o: Order) {
+fn take(playing: &mut Playing, loud: &mut f32, o: Order) {
+    let voices = &mut playing.voices;
     match o {
+        Order::Feed(f) => {
+            if !playing.feeds.iter().any(|g| Arc::ptr_eq(g, &f)) {
+                playing.feeds.push(f);
+            }
+        }
+        Order::Unfeed(f) => playing.feeds.retain(|g| !Arc::ptr_eq(g, &f)),
         Order::Play(id, clip, how) => {
             if clip.samples.len() < 2 {
                 return;
@@ -346,8 +425,26 @@ fn take(voices: &mut Vec<Voice>, loud: &mut f32, o: Order) {
 }
 
 /// Fills `out` (bytes: left and right, 16 bits each) with what is sounding.
-fn mix(voices: &mut Vec<Voice>, loud: f32, out: &mut [u8]) {
+fn mix(playing: &mut Playing, loud: f32, out: &mut [u8]) {
     let mut sum = vec![(0.0f32, 0.0f32); out.len() / 4];
+    // A feed is taken a whole stretch at a time, whether there is enough of it or
+    // not: the clock it keeps goes on at the pace of what is heard, and a decoder
+    // that falls behind is heard as a gap, never as the pictures waiting.
+    for f in &playing.feeds {
+        use std::sync::atomic::Ordering::Relaxed;
+        if f.held.load(Relaxed) {
+            continue;
+        }
+        let v = f.volume.load(Relaxed) as f32 / 1000.0;
+        let mut s = f.samples.lock().unwrap();
+        let n = sum.len().min(s.len() / 2);
+        for ((l, r), pair) in sum.iter_mut().zip(s.drain(..n * 2).collect::<Vec<i16>>().chunks_exact(2)) {
+            *l += pair[0] as f32 * v;
+            *r += pair[1] as f32 * v;
+        }
+        f.taken.fetch_add(sum.len() as u64, Relaxed);
+    }
+    let voices = &mut playing.voices;
     for v in voices.iter_mut() {
         // What waits starts inside this stretch, or does not sound in it at all.
         let skip = v.wait.min(sum.len());
@@ -386,7 +483,7 @@ fn mix(voices: &mut Vec<Voice>, loud: f32, out: &mut [u8]) {
 /// One stream to the server, fed each time it asks, until there has been
 /// nothing to play for a while.
 #[cfg(target_os = "linux")]
-fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> Result<(), String> {
+fn stream(orders: &Receiver<Order>, playing: &mut Playing, loud: &mut f32) -> Result<(), String> {
     use pulseaudio::protocol::{self, Command};
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
@@ -421,17 +518,17 @@ fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> 
 
     let mut buffer: Vec<u8> = Vec::new();
     let mut quiet_since: Option<Instant> = None;
-    let mut send = |sock: &mut BufReader<UnixStream>, voices: &mut Vec<Voice>, loud: &mut f32, length: usize| -> Result<bool, String> {
+    let mut send = |sock: &mut BufReader<UnixStream>, playing: &mut Playing, loud: &mut f32, length: usize| -> Result<bool, String> {
         loop {
             match orders.try_recv() {
-                Ok(o) => take(voices, loud, o),
+                Ok(o) => take(playing, loud, o),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(false),
             }
         }
         // Silence is sent too —the server would otherwise count it as a
         // stall—, but not for ever.
-        match (voices.is_empty(), quiet_since) {
+        match (playing.is_empty(), quiet_since) {
             (false, _) => quiet_since = None,
             (true, None) => quiet_since = Some(Instant::now()),
             (true, Some(t)) if t.elapsed() > IDLE => return Ok(false),
@@ -439,18 +536,18 @@ fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> 
         }
         buffer.clear();
         buffer.resize(length & !3, 0);
-        mix(voices, *loud, &mut buffer);
+        mix(playing, *loud, &mut buffer);
         protocol::write_memblock(sock.get_mut(), info.channel, &buffer, 0).map_err(said)?;
         Ok(true)
     };
-    if !send(&mut sock, voices, loud, info.requested_bytes as usize)? {
+    if !send(&mut sock, playing, loud, info.requested_bytes as usize)? {
         return Ok(());
     }
     loop {
         let (_, message) = protocol::read_command_message(&mut sock, version).map_err(said)?;
         match message {
             Command::Request(r) if r.channel == info.channel => {
-                if !send(&mut sock, voices, loud, r.length as usize)? {
+                if !send(&mut sock, playing, loud, r.length as usize)? {
                     return Ok(());
                 }
             }
@@ -461,8 +558,8 @@ fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> 
 }
 
 #[cfg(not(target_os = "linux"))]
-fn stream(_: &Receiver<Order>, _: &mut Vec<Voice>, _: &mut f32) -> Result<(), String> {
-    let _ = (LATENCY, IDLE, mix as fn(&mut Vec<Voice>, f32, &mut [u8]), TryRecvError::Empty);
+fn stream(_: &Receiver<Order>, _: &mut Playing, _: &mut f32) -> Result<(), String> {
+    let _ = (LATENCY, IDLE, mix as fn(&mut Playing, f32, &mut [u8]), TryRecvError::Empty);
     Err("playing sound is not written for this system yet".into())
 }
 
@@ -515,7 +612,7 @@ mod tests {
     #[test]
     fn what_is_mixed_ends_and_what_repeats_goes_on() {
         let clip = Arc::new(Clip { rate: RATE, samples: vec![1000; 8] });
-        let mut voices = Vec::new();
+        let mut voices = Playing::default();
         let mut loud = 1.0;
         take(&mut voices, &mut loud, Order::Play(1, clip.clone(), How::default()));
         take(&mut voices, &mut loud, Order::Play(2, clip, How { repeats: true, ..Default::default() }));
@@ -525,15 +622,15 @@ mod tests {
         let first = i16::from_le_bytes([out[0], out[1]]);
         let last = i16::from_le_bytes([out[20], out[21]]);
         assert!(first > last && last > 0);
-        assert_eq!(voices.len(), 1);
+        assert_eq!(voices.voices.len(), 1);
         take(&mut voices, &mut loud, Order::Stop(None));
-        assert!(voices.is_empty());
+        assert!(voices.voices.is_empty());
     }
 
     #[test]
     fn what_is_told_to_wait_starts_on_its_sample_and_takes_no_voice() {
         let clip = Arc::new(Clip { rate: RATE, samples: vec![1000; 8] });
-        let mut voices = Vec::new();
+        let mut voices = Playing::default();
         let mut loud = 1.0;
         // Three frames late: silence, then its four frames, then silence again.
         take(&mut voices, &mut loud, Order::Play(1, clip.clone(), How { delay: 3.0 / RATE as f32, ..Default::default() }));
@@ -544,7 +641,7 @@ mod tests {
         assert!(at(&out, 3) > 0 && at(&out, 4) > 0);
         mix(&mut voices, loud, &mut out);
         assert!(at(&out, 1) > 0 && at(&out, 2) == 0);
-        assert!(voices.is_empty());
+        assert!(voices.voices.is_empty());
         // A whole tune waiting does not push out what is sounding.
         for id in 0..VOICES as u32 {
             take(&mut voices, &mut loud, Order::Play(id, clip.clone(), How { repeats: true, ..Default::default() }));
@@ -552,7 +649,28 @@ mod tests {
         for id in 100..300 {
             take(&mut voices, &mut loud, Order::Play(id, clip.clone(), How { delay: 1.0, ..Default::default() }));
         }
-        assert_eq!(voices.len(), VOICES + 200);
-        assert!(voices.iter().any(|v| v.id == 0));
+        assert_eq!(voices.voices.len(), VOICES + 200);
+        assert!(voices.voices.iter().any(|v| v.id == 0));
+    }
+
+    #[test]
+    fn a_feed_is_mixed_and_counted_and_holding_it_stops_its_clock() {
+        let f = Arc::new(Feed::new());
+        f.samples.lock().unwrap().extend([500i16; 6]);
+        let mut playing = Playing::default();
+        let mut loud = 1.0;
+        take(&mut playing, &mut loud, Order::Feed(f.clone()));
+        let mut out = vec![0u8; 4 * 5];
+        mix(&mut playing, loud, &mut out);
+        let at = |out: &[u8], k: usize| i16::from_le_bytes([out[k * 4], out[k * 4 + 1]]);
+        // Three frames of it, then silence where it ran short; all five counted.
+        assert!(at(&out, 0) > 0 && at(&out, 2) > 0 && at(&out, 3) == 0);
+        assert_eq!(f.taken.load(std::sync::atomic::Ordering::Relaxed), 5);
+        f.held.store(true, std::sync::atomic::Ordering::Relaxed);
+        f.samples.lock().unwrap().extend([500i16; 6]);
+        mix(&mut playing, loud, &mut out);
+        assert_eq!((at(&out, 0), f.taken.load(std::sync::atomic::Ordering::Relaxed)), (0, 5));
+        take(&mut playing, &mut loud, Order::Unfeed(f));
+        assert!(playing.is_empty());
     }
 }

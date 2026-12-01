@@ -351,6 +351,12 @@ impl YuvToRgb {
         let plane = |format, aspect| source.create_view(&wgpu::TextureViewDescriptor { format: Some(format), aspect, dimension: Some(wgpu::TextureViewDimension::D2), ..Default::default() });
         let light = plane(wgpu::TextureFormat::R8Unorm, wgpu::TextureAspect::Plane0);
         let colour = plane(wgpu::TextureFormat::Rg8Unorm, wgpu::TextureAspect::Plane1);
+        self.convert_planes(device, encoder, &light, &colour, target, size);
+    }
+
+    /// The same from the two planes apart, each a texture of its own: a video
+    /// decoded into memory (`video`), whose frames are not one buffer on the card.
+    pub fn convert_planes(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, light: &wgpu::TextureView, colour: &wgpu::TextureView, target: &wgpu::TextureView, size: (u32, u32)) {
         let hd: [f32; 4] = [if size.1 >= 720 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
         let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: true });
         if let Ok(mut view) = buffer.slice(..).get_mapped_range_mut() {
@@ -361,8 +367,8 @@ impl YuvToRgb {
             label: None,
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&light) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&colour) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(light) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(colour) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: buffer.as_entire_binding() },
             ],

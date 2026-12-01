@@ -144,6 +144,7 @@ fn start_service(from: &str, name: &str, notify: Box<dyn Fn(SysValue) + Send>) -
         "notification_history" => return notifications::history(notify),
         "tray" => return tray::service(notify),
         "thumbnails" => return thumbnails::service(notify),
+        "video" => return video::service(notify),
         "gamepad" => return gamepad::service(notify),
         _ => {}
     }
@@ -244,6 +245,10 @@ pub fn command(from: &str, name: &str, args: &[SysValue]) -> Result<(), String> 
     #[cfg(target_os = "linux")]
     if name.starts_with("thumbnails.") {
         return thumbnails::command(name, args);
+    }
+    #[cfg(target_os = "linux")]
+    if name.starts_with("video.") {
+        return video::command(name, args);
     }
     #[cfg(target_os = "linux")]
     if hyprland::is_present() && std::env::var_os("PLEAMAR_GENERIC").is_none() {
@@ -1804,6 +1809,23 @@ mod compositor;
 mod thumbnails;
 #[cfg(target_os = "linux")]
 mod capture;
+/// A video played in the scene: `video`.
+#[cfg(target_os = "linux")]
+mod video;
+/// The picture a video is showing (`video:1`), for the render.
+#[cfg(target_os = "linux")]
+pub use video::frame as video_frame;
+#[cfg(not(target_os = "linux"))]
+pub struct VideoFrame {
+    pub version: u64,
+    pub width: u32,
+    pub height: u32,
+    pub nv12: std::sync::Arc<Vec<u8>>,
+}
+#[cfg(not(target_os = "linux"))]
+pub fn video_frame(_: &str) -> Option<std::sync::Arc<VideoFrame>> {
+    None
+}
 #[cfg(target_os = "linux")]
 pub use thumbnails::Frame as ThumbnailFrame;
 /// A frame kept in memory, by the name that `image … = from` was given: a

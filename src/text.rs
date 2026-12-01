@@ -383,7 +383,7 @@ pub(crate) struct Typesetter {
     /// Live windows' frames on the card, for the render to make small into the atlas.
     pending_fit: Vec<Fit>,
     /// Pictures too big for the atlas, each to a texture of its own: which, how big, what.
-    pending_pictures: Vec<(u32, (u32, u32), Vec<u8>)>,
+    pending_pictures: Vec<(u32, (u32, u32), PictureData)>,
     /// The last picture number handed out; 0 is the atlas.
     last_picture: u32,
     /// How many real pixels per logical pixel it is painted at: that of the finest sheet.
@@ -1060,7 +1060,7 @@ impl Typesetter {
         if crate::alloc_report::on() {
             eprintln!("image  · a picture of its own, {}×{}: {:.1} MB on the card", px.0, px.1, px.0 as f64 * px.1 as f64 * 4.0 / 1e6);
         }
-        self.pending_pictures.push((page, px, rgba));
+        self.pending_pictures.push((page, px, PictureData::Rgba(rgba)));
         AtlasSlot { x: 0, y: 0, width: px.0, height: px.1, page }
     }
 
@@ -1183,6 +1183,9 @@ impl Typesetter {
         if let Some((columns, rows, sharp, src)) = sheet_of(name) {
             return self.load_sheet(src, (columns, rows), sharp, size, into);
         }
+        if name.starts_with("video:") {
+            return self.load_video(name, size, into);
+        }
         if name.starts_with("thumbnails:") || name.starts_with("capture:") {
             return self.load_frame(name, size, self.live_px(size), into);
         }
@@ -1275,6 +1278,34 @@ impl Typesetter {
         } else {
             self.upload(slot, fit_frame(&frame, px));
         }
+        self.frames.insert(key, (frame.version, slot));
+        Some(slot)
+    }
+
+    /// A video's picture (`video`): a texture of its own, at the size it was
+    /// decoded at (`video.open` decodes it for the box it is shown in), in NV12
+    /// as it came, turned into RGB on the card. Nothing is made of it here: a
+    /// new picture is only handed over, at the pace of the video.
+    fn load_video(&mut self, name: &str, size: (u32, u32), into: Option<AtlasSlot>) -> Option<AtlasSlot> {
+        let frame = crate::platform::video_frame(name)?;
+        let px = (frame.width, frame.height);
+        let key = (name.to_owned(), size);
+        if let (Some(&(v, s)), Some(i)) = (self.frames.get(&key), into)
+            && v == frame.version
+            && s.page == i.page
+            && (s.width, s.height) == px
+        {
+            return Some(s);
+        }
+        let page = match into {
+            Some(s) if s.page > 0 && (s.width, s.height) == px => s.page,
+            _ => {
+                self.last_picture += 1;
+                self.last_picture
+            }
+        };
+        self.pending_pictures.push((page, px, PictureData::Nv12(frame.nv12.clone())));
+        let slot = AtlasSlot { x: 0, y: 0, width: px.0, height: px.1, page };
         self.frames.insert(key, (frame.version, slot));
         Some(slot)
     }
@@ -1466,7 +1497,7 @@ pub struct Parcel {
     pub used: u32,
     pub mask_used: u32,
     pub pending_fit: Vec<Fit>,
-    pub pending_pictures: Vec<(u32, (u32, u32), Vec<u8>)>,
+    pub pending_pictures: Vec<(u32, (u32, u32), PictureData)>,
     pub exhausted: bool,
     /// How tall the atlas the workshop paints into is, and the most it let it grow.
     pub height: u32,
@@ -1501,7 +1532,7 @@ pub struct Texts {
     mask_used: u32,
     pub pending_fit: Vec<Fit>,
     /// Pictures of their own to make or paint again on the card, and those to let go.
-    pub pending_pictures: Vec<(u32, (u32, u32), Vec<u8>)>,
+    pub pending_pictures: Vec<(u32, (u32, u32), PictureData)>,
     pub dropped_pictures: Vec<u32>,
     /// The pictures of their own the card has been given and not told to let go.
     pictures: HashSet<u32>,
@@ -2102,6 +2133,15 @@ const ANIMATION_BUDGET: u64 = (ATLAS_SIZE as u64 * ATLAS_SIZE as u64) / 4;
 
 /// The most one live image takes, in real pixels: a quarter of the atlas too.
 const LIVE_BUDGET: u64 = (ATLAS_SIZE as u64 * ATLAS_SIZE as u64) / 4;
+
+/// What a picture of its own is made of, for the card.
+pub enum PictureData {
+    /// Premultiplied RGBA, `4 * width` bytes a row.
+    Rgba(Vec<u8>),
+    /// A video's picture as its decoder gave it: the light at full size, then
+    /// the colour (U and V, side by side) at half; turned into RGB on the card.
+    Nv12(std::sync::Arc<Vec<u8>>),
+}
 
 /// How many frames a live picture of its own goes unseen before it is let go.
 const UNSEEN_FRAMES: u32 = 120;
@@ -3346,7 +3386,7 @@ mod tests {
         frame(&mut texts, &mut t, &first);
         let slot = frame(&mut texts, &mut t, &first).expect("loaded");
         assert!(slot.page > 0 && (slot.width, slot.height) == (4128, 2322), "the whole of it, not shrunk to the atlas");
-        let (page, size, rgba) = texts.pending_pictures.pop().expect("handed to the card");
+        let (page, size, PictureData::Rgba(rgba)) = texts.pending_pictures.pop().expect("handed to the card") else { panic!("a photo is RGBA") };
         assert_eq!((page, size, rgba.len()), (slot.page, (4128, 2322), 4128 * 2322 * 4));
         // Another one in its place: the first is let go once it has gone unseen a while.
         let second = [wall(1)];

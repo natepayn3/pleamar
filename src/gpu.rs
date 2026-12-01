@@ -4268,6 +4268,12 @@ pub struct Gpu {
     /// Pictures too big for the atlas, each a texture of its own, by number:
     /// it, its view, and the scene's group with it as binding 7.
     pictures: std::collections::HashMap<u32, (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    /// A video's two planes for each picture that is one (`PictureData::Nv12`),
+    /// written each frame and painted into the picture as RGB by `video_rgb`.
+    #[cfg(target_os = "linux")]
+    video_planes: std::collections::HashMap<u32, (wgpu::Texture, wgpu::Texture)>,
+    #[cfg(target_os = "linux")]
+    video_rgb: Option<crate::dmabuf::YuvToRgb>,
 }
 
 /// The card the compositor paints with, by its PCI address (`0000:01:00.0`), if
@@ -4948,7 +4954,7 @@ impl Gpu {
         }).create_view(&Default::default());
         let no_backdrop_group = Self::build_backdrop_group(&device, &pipeline, &nothing, &nothing, &sampler);
         #[allow(unused_mut)]
-        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: wants.code.clone(), lens_image: Default::default(), built_for_image: wants.picture, built_for_glass: wants.glass, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default() };
+        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: wants.code.clone(), lens_image: Default::default(), built_for_image: wants.picture, built_for_glass: wants.glass, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default(), #[cfg(target_os = "linux")] video_planes: Default::default(), #[cfg(target_os = "linux")] video_rgb: None };
         #[cfg(target_os = "linux")]
         if first.is_none() {
             g.render_modifiers = g.bgra_modifiers(ash::vk::FormatFeatureFlags::COLOR_ATTACHMENT);
@@ -6158,7 +6164,8 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            // (painted into too: a video's picture, turned into RGB there)
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let v = t.create_view(&Default::default());
@@ -6167,16 +6174,28 @@ impl Gpu {
 
     /// The pictures of their own the workshop has let go, and those it has
     /// painted: each to its texture, made anew only if it changed size.
-    pub fn upload_pictures(&mut self, pending: &mut Vec<(u32, (u32, u32), Vec<u8>)>, dropped: &mut Vec<u32>) {
+    pub fn upload_pictures(&mut self, pending: &mut Vec<(u32, (u32, u32), crate::text::PictureData)>, dropped: &mut Vec<u32>) {
         for page in dropped.drain(..) {
             self.pictures.remove(&page);
+            #[cfg(target_os = "linux")]
+            self.video_planes.remove(&page);
         }
-        for (page, (w, h), rgba) in pending.drain(..) {
+        for (page, (w, h), data) in pending.drain(..) {
             if self.pictures.get(&page).is_none_or(|(t, ..)| (t.width(), t.height()) != (w, h)) {
                 let (t, v) = Self::picture_texture(&self.device, (w, h));
                 let g = Self::build_scene_group(&self.device, &self.pipeline, &self.shapes_buffer, &self.elements_buffer, &self.points_buffer, &self.stops_buffer, &self.atlas_view, &self.glyphs_view, &self.sampler, &self.windows_view, &v);
                 self.pictures.insert(page, (t, v, g));
             }
+            let rgba = match data {
+                crate::text::PictureData::Rgba(rgba) => rgba,
+                crate::text::PictureData::Nv12(nv12) => {
+                    #[cfg(target_os = "linux")]
+                    self.video_picture(page, (w, h), &nv12);
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = nv12;
+                    continue;
+                }
+            };
             let (t, ..) = &self.pictures[&page];
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -6185,6 +6204,50 @@ impl Gpu {
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         }
+    }
+
+    /// A video's picture, NV12 from memory: its two planes written to textures
+    /// of their own (a third of the bytes RGBA would be), and painted into the
+    /// picture as RGB by the same pass a program's video buffers go through.
+    #[cfg(target_os = "linux")]
+    fn video_picture(&mut self, page: u32, (w, h): (u32, u32), nv12: &[u8]) {
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let light_len = (w * h) as usize;
+        if nv12.len() < light_len + (cw * ch * 2) as usize {
+            return;
+        }
+        let plane = |format, (pw, ph): (u32, u32)| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("video plane"),
+                size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        if self.video_planes.get(&page).is_none_or(|(l, _)| (l.width(), l.height()) != (w, h)) {
+            let planes = (plane(wgpu::TextureFormat::R8Unorm, (w, h)), plane(wgpu::TextureFormat::Rg8Unorm, (cw, ch)));
+            self.video_planes.insert(page, planes);
+        }
+        let (light, colour) = &self.video_planes[&page];
+        let write = |t: &wgpu::Texture, bytes: &[u8], row: u32, size: (u32, u32)| {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            );
+        };
+        write(light, &nv12[..light_len], w, (w, h));
+        write(colour, &nv12[light_len..light_len + (cw * ch * 2) as usize], cw * 2, (cw, ch));
+        let rgb = self.video_rgb.get_or_insert_with(|| crate::dmabuf::YuvToRgb::new(&self.device, wgpu::TextureFormat::Rgba8Unorm));
+        let (_, target, _) = &self.pictures[&page];
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("video picture") });
+        rgb.convert_planes(&self.device, &mut encoder, &light.create_view(&Default::default()), &colour.create_view(&Default::default()), target, (w, h));
+        self.queue.submit([encoder.finish()]);
     }
 
     /// What is going to be painted, to the card. If it does not fit, the
