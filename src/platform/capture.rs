@@ -416,6 +416,186 @@ impl Link {
 /// Upright pixels, their width and height, and the transform undone.
 type Copy = (Vec<u8>, u32, u32, u32);
 
+/// The monitors there are, for `sys.ask("screen.outputs")`: `{ { name, width, height }, … }`, in pixels.
+pub fn outputs() -> Result<SysValue, String> {
+    with_link(|l| {
+        l.settle()?;
+        Ok(SysValue::List(
+            l.state
+                .outputs
+                .iter()
+                .filter(|o| !o.name.is_empty())
+                .map(|o| {
+                    let (w, h) = o.mode.map(|(w, h)| if o.transform & 1 == 1 { (h, w) } else { (w, h) }).unwrap_or(o.size);
+                    SysValue::Map(vec![("name".into(), SysValue::Text(o.name.clone())), ("width".into(), SysValue::Num(w as f64)), ("height".into(), SysValue::Num(h as f64))])
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// A monitor copied again and again, for a live picture (`stream.open(name, { screen = "DP-1" })`),
+/// on a connection of its own: the same protocols as a freeze, kept open. ext-image-copy-capture
+/// keeps one session and one buffer for as long as it lasts, and wlr-screencopy one buffer, asked to
+/// copy only when something changed (`copy_with_damage`): a monitor where nothing moves costs
+/// nothing but the wait, and the compositor writes only what changed into the buffer kept.
+pub struct Live {
+    link: Link,
+    wl: wl_output::WlOutput,
+    session: Option<(ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1)>,
+    shm: Option<Shm>,
+    /// The copy asked for and not yet ready: kept across `next` while nothing changes.
+    pending: Option<Pending>,
+    /// The buffer kept has had a whole copy in it: from then on, only the changes are asked for.
+    filled: bool,
+}
+
+enum Pending {
+    Ext(ExtImageCopyCaptureFrameV1),
+    Wlr(ZwlrScreencopyFrameV1),
+}
+
+impl Pending {
+    fn destroy(self) {
+        match self {
+            Pending::Ext(f) => f.destroy(),
+            Pending::Wlr(f) => f.destroy(),
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(p) = self.pending.take() {
+            p.destroy();
+        }
+        if let Some((source, session)) = self.session.take() {
+            session.destroy();
+            source.destroy();
+        }
+        self.shm = None;
+        let _ = self.link.connection.flush();
+    }
+}
+
+impl Live {
+    /// The monitor by that name (`screen.name`), or the first one.
+    pub fn open(output: Option<&str>) -> Result<(Live, String), String> {
+        let mut link = Link::connect()?;
+        link.settle().map_err(|(Asked::No(why) | Asked::Lost(why))| why)?;
+        let o = match output {
+            Some(name) => link.output(name).map_err(|(Asked::No(why) | Asked::Lost(why))| why)?,
+            None => link.state.outputs.first().ok_or("there is no monitor")?,
+        };
+        let (wl, name) = (o.wl.clone(), o.name.clone());
+        Ok((Live { link, wl, session: None, shm: None, pending: None, filled: false }, name))
+    }
+
+    /// The next copy, once the monitor has changed since the last (the first at once): `None` if
+    /// it has not in `within`. Pixels upright, blue, green, red and alpha (always opaque).
+    pub fn next(&mut self, within: Duration) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+        if self.pending.is_none() {
+            self.ask().map_err(|(Asked::No(why) | Asked::Lost(why))| why)?;
+        }
+        match self.link.wait(within, |s| s.shot.ready || s.shot.failed.is_some()) {
+            Ok(()) => {}
+            // Nothing changed: the copy stays asked for.
+            Err(Asked::No(_)) => return Ok(None),
+            Err(Asked::Lost(why)) => return Err(why),
+        }
+        if let Some(p) = self.pending.take() {
+            p.destroy();
+        }
+        if let Some(why) = self.link.state.shot.failed.take() {
+            // A monitor that changed size or layout: a new session and buffer, next time.
+            if why.contains("no longer matches") {
+                self.restart();
+                return Ok(None);
+            }
+            return Err(why);
+        }
+        let transform = match self.session {
+            Some(_) => self.link.state.shot.transform.unwrap_or_else(|| self.link.transform_of(&self.wl)),
+            None => self.link.transform_of(&self.wl),
+        };
+        let shm = self.shm.as_ref().ok_or("no buffer")?;
+        let (mut px, w, h, _) = self.link.finish(shm, transform);
+        self.filled = true;
+        // What is behind the screen is nothing: X formats leave the fourth byte undefined.
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        Ok(Some((px, w, h)))
+    }
+
+    fn restart(&mut self) {
+        if let Some((source, session)) = self.session.take() {
+            session.destroy();
+            source.destroy();
+        }
+        self.shm = None;
+        self.filled = false;
+    }
+
+    /// Asks for the next copy.
+    fn ask(&mut self) -> Result<(), Asked> {
+        let qh = self.link.qh.clone();
+        if let (Some(sources), Some(copies)) = (self.link.state.sources.clone(), self.link.state.copies.clone()) {
+            if self.session.is_none() {
+                self.link.state.shot = Shot::default();
+                let source = sources.create_source(&self.wl, &qh, ());
+                let session = copies.create_session(&source, copy_manager::Options::empty(), &qh, ());
+                self.session = Some((source, session));
+                self.shm = None;
+                self.filled = false;
+                self.link.wait(WAIT, |s| s.shot.described || s.shot.failed.is_some())?;
+            }
+            if self.shm.is_none() {
+                self.shm = Some(self.link.buffer()?);
+                self.filled = false;
+            }
+            let shot = &mut self.link.state.shot;
+            (shot.ready, shot.failed, shot.transform) = (false, None, None);
+            let (session, shm) = (&self.session.as_ref().unwrap().1, self.shm.as_ref().unwrap());
+            let frame = session.create_frame(&qh, ());
+            frame.attach_buffer(&shm.buffer);
+            // Only a buffer with nothing in it yet needs all of it: the rest is what changed.
+            if !self.filled {
+                frame.damage_buffer(0, 0, shm.size.0 as i32, shm.size.1 as i32);
+            }
+            frame.capture();
+            self.pending = Some(Pending::Ext(frame));
+            return Ok(());
+        }
+        let wlr = self.link.state.wlr.clone().ok_or_else(|| Asked::No("this compositor copies no monitor".into()))?;
+        self.link.state.shot = Shot::default();
+        let frame = wlr.capture_output(0, &self.wl, &qh, ());
+        if let Err(e) = self.link.wait(WAIT, |s| s.shot.described || s.shot.failed.is_some()) {
+            frame.destroy();
+            return Err(e);
+        }
+        let same = self.shm.as_ref().is_some_and(|b| self.link.state.shot.offers.iter().any(|&(f, size, stride)| (f, size, stride) == (b.format, b.size, b.stride)));
+        if !same {
+            match self.link.buffer() {
+                Ok(b) => self.shm = Some(b),
+                Err(e) => {
+                    frame.destroy();
+                    return Err(e);
+                }
+            }
+            self.filled = false;
+        }
+        let shm = self.shm.as_ref().unwrap();
+        if self.filled && frame.version() >= 2 {
+            frame.copy_with_damage(&shm.buffer);
+        } else {
+            frame.copy(&shm.buffer);
+        }
+        self.pending = Some(Pending::Wlr(frame));
+        Ok(())
+    }
+}
+
 /// A scale to the nearest 1/120.
 fn snap(scale: f64) -> f64 {
     ((scale * 120.0).round() / 120.0).max(1.0 / 120.0)

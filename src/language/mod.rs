@@ -811,6 +811,26 @@ scene S {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A scene that declares `services: "camera"` or `"screen"` reads `camera.on` / `screen.on`,
+    /// true or false; one that does not declare them has no such facts (reading one is an error).
+    #[test]
+    fn a_scene_that_may_capture_reads_whether_it_does() {
+        let path = std::env::temp_dir().join(format!("pleamar-capture-{}.plm", std::process::id()));
+        let read = |source: &str| {
+            std::fs::write(&path, source).unwrap();
+            super::read_file(path.to_str().unwrap())
+        };
+        let (scene, _) = read("language 0.15\nscene S {\n    surface { size: 40, 40 }\n    permissions { services: \"camera\", \"screen\" }\n    box { from: 0, 0; size: 10, 10; color: if(max(camera.on, screen.on), #ff0000, #000000) }\n}\n").unwrap();
+        for fact in ["camera.on", "screen.on"] {
+            assert!(scene.facts.iter().any(|f| f.0 == fact), "{fact}");
+            assert!(scene.types.iter().any(|(n, t)| n == fact && *t == crate::scene::FactType::Bool), "{fact} is true or false");
+        }
+        let (only, _) = read("language 0.15\nscene S {\n    surface { size: 40, 40 }\n    permissions { services: \"screen\" }\n}\n").unwrap();
+        assert!(only.facts.iter().any(|f| f.0 == "screen.on") && !only.facts.iter().any(|f| f.0 == "camera.on"));
+        assert!(read("language 0.15\nscene S {\n    surface { size: 40, 40 }\n    box { from: 0, 0; size: 10, 10; opacity: if(camera.on, 1, 0) }\n}\n").is_err(), "undeclared, there is no camera.on");
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Language 0.13: `zoom:` on a surface is an expression read while it runs —a fact, a `let`,
     /// a `pick`—, every copy of the surface has it, and a constant that is not above 0 is refused.
     #[test]

@@ -98,6 +98,12 @@ cosmic-text = { version = "0.19.0", default-features = false, features = ["fontc
 fontconfig-parser = "0.5"
 sys-locale = "0.3"
 
+# A camera (Media Foundation's source reader) and a monitor (DXGI Desktop Duplication) as live
+# pictures on Windows: the system's own, through the same `windows` crate wgpu already brings.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"]
+
 # The Luau logic brings a C++ compiler with it: Luau is built from its
 # sources. It is a feature so that the core can be checked against other
 # systems even without a cross compiler here. See portable.sh.

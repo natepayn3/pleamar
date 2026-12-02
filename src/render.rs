@@ -2404,6 +2404,12 @@ pub fn run(
                 }
             }
         }
+        // And what is being captured (`camera.on`, `screen.on`), for a scene that declares it.
+        for (fact, v) in &streams.capturing {
+            if let Some(k) = names.fact(&scene, fact) {
+                facts[k] = *v;
+            }
+        }
         // A list went past the rows its `for`s made (`language::rows`): the scene is read
         // again with more, and comes back as a `ToRender::Scene`.
         if !scene.rows.cut.is_empty() {

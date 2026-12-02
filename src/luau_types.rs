@@ -97,7 +97,7 @@ declare hit: {
 }
 
 declare stream: {
-	open: (name: string, how: { connect: string?, spawn: { string }?, file: string?, fps: number?, loop: boolean?, wait: number?, answers: boolean?, cwd: string?, colour: string?, range: string? }) -> (),
+	open: (name: string, how: { connect: string?, spawn: { string }?, file: string?, fps: number?, loop: boolean?, wait: number?, answers: boolean?, cwd: string?, colour: string?, range: string?, camera: (boolean | string | { device: string?, width: number?, height: number?, fps: number?, format: string? })?, screen: (boolean | string | { output: string?, fps: number? })? }) -> (),
 	push: (name: string, bytes: string) -> (),
 	close: (name: string) -> boolean,
 	info: (name: string) -> { [string]: any }?,

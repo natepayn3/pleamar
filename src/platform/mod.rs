@@ -322,6 +322,13 @@ pub fn query(from: &str, name: &str, args: &[SysValue]) -> Result<SysValue, Stri
     if name.starts_with("tray.") {
         return tray::query(name, args);
     }
+    // The cameras and the monitors a live picture can be made of (`stream.open(…, { camera = … })`).
+    if name.starts_with("camera.") {
+        return camera::query(name, args);
+    }
+    if name.starts_with("screen.") {
+        return screen::query(name, args);
+    }
     // What is on a monitor: a pixel's colour, or the whole of it kept.
     #[cfg(target_os = "linux")]
     if name.starts_with("capture.") {
@@ -1814,6 +1821,9 @@ pub fn start_nest(max: usize, to_render: std::sync::mpsc::Sender<crate::scene::T
     }
 }
 
+/// A camera's frames and a monitor's, made live pictures (`stream.open(…, { camera = … })`).
+pub mod camera;
+pub mod screen;
 /// The sounds a scene plays itself: its mixer, and how files and tones are made.
 pub mod sound;
 pub mod film;

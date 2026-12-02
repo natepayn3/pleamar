@@ -3500,6 +3500,17 @@ impl<'a> Compiler<'a> {
                             list.push(c.string()?);
                         }
                         c.expect_end()?;
+                        // A scene that may capture the camera or a monitor reads whether it is doing it,
+                        // `camera.on`, `screen.on`: the render sets them (`stream::CAPTURES`).
+                        if key == "services" {
+                            for (service, fact) in crate::stream::CAPTURES {
+                                if list.iter().any(|s| s == service) && !self.facts.contains_key(fact) {
+                                    let h = self.e.fact(interned(fact), 0.0);
+                                    self.e.types.push((fact.to_owned(), FactType::Bool));
+                                    self.facts.insert(fact.to_owned(), h);
+                                }
+                            }
+                        }
                         // A scene brought in keeps its permissions for its own logic (G22), whichever of its files says them.
                         let owner = match n.line / super::PER_FILE {
                             0 => &mut self.e.permissions,

@@ -466,6 +466,53 @@ fn stream_dial(to: &str, wait: Duration, hosts: &[String]) -> Result<crate::stre
     })))
 }
 
+/// A camera or a monitor as a live picture's feed: `camera = true` (the first), `"/dev/video0"` (or
+/// on Windows its name), or `{ device, width, height, fps, format }`; `screen = true` (the first),
+/// `"DP-1"`, or `{ output, fps }`.
+fn capture_feed(kind: &str, how: Value) -> Result<crate::stream::Feed, String> {
+    let number = |t: &Table, k: &str| -> Result<Option<f64>, String> { t.get::<Option<f64>>(k).map_err(|_| format!("`{k}` is a number")) };
+    let text = |t: &Table, k: &str| -> Result<Option<String>, String> { t.get::<Option<String>>(k).map_err(|_| format!("`{k}` is a text")) };
+    if kind == "camera" {
+        use crate::platform::camera::Ask;
+        let ask = match how {
+            Value::Boolean(true) => Ask::default(),
+            Value::String(d) => Ask { device: Some(d.to_string_lossy()), ..Default::default() },
+            Value::Table(t) => {
+                let side = |k: &str| -> Result<u32, String> {
+                    match number(&t, k)? {
+                        None => Ok(0),
+                        Some(n) if (1.0..=8192.0).contains(&n) => Ok(n as u32),
+                        Some(n) => Err(format!("`{k}` from 1 to 8192, not {n}")),
+                    }
+                };
+                let fps = match number(&t, "fps")? {
+                    None => 0,
+                    Some(n) if n > 0.0 && n <= 240.0 => n.round().max(1.0) as u32,
+                    Some(n) => return Err(format!("`fps` from above 0 to 240, not {n}")),
+                };
+                Ask { device: text(&t, "device")?, width: side("width")?, height: side("height")?, fps, format: text(&t, "format")? }
+            }
+            _ => return Err("`camera` is true (the first one), its device (\"/dev/video0\"), or { device, width, height, fps, format }".into()),
+        };
+        return Ok(crate::platform::camera::feed(ask));
+    }
+    use crate::platform::screen::Ask;
+    let ask = match how {
+        Value::Boolean(true) => Ask::default(),
+        Value::String(o) => Ask { output: Some(o.to_string_lossy()), ..Default::default() },
+        Value::Table(t) => {
+            let fps = match number(&t, "fps")? {
+                None => 0.0,
+                Some(n) if n > 0.0 && n <= 60.0 => n as f32,
+                Some(n) => return Err(format!("`fps` from above 0 to 60, not {n}")),
+            };
+            Ask { output: text(&t, "output")?, fps }
+        }
+        _ => return Err("`screen` is true (the first monitor), its name (screen.name, \"DP-1\"), or { output, fps }".into()),
+    };
+    Ok(crate::platform::screen::feed(ask))
+}
+
 fn working_folder(scene: &std::path::Path, how: Option<&mlua::Table>) -> std::path::PathBuf {
     match how.and_then(|t| t.get::<Option<String>>("cwd").ok().flatten()) {
         Some(d) if std::path::Path::new(&d).is_absolute() => std::path::PathBuf::from(d),
@@ -1454,13 +1501,15 @@ impl LuauScript {
         };
         let tell = teller.clone();
         stream.set("open", lua.create_function(move |_, (name, how): (String, Table)| {
-            check_service_permission(&c, "stream", false)?;
+            // A camera or a monitor is its own service (`services: "camera"`, `"screen"`), not `stream`'s.
+            let capture = ["camera", "screen"].into_iter().find(|k| how.contains_key(*k).unwrap_or(false));
+            check_service_permission(&c, capture.unwrap_or("stream"), false)?;
             let err = |m: String| mlua::Error::runtime(format!("stream.open(\"{name}\"): {m}"));
             let connect: Option<String> = how.get("connect")?;
             let spawn: Option<Vec<String>> = how.get("spawn")?;
             let file: Option<String> = how.get("file")?;
-            if [connect.is_some(), spawn.is_some(), file.is_some()].iter().filter(|x| **x).count() != 1 {
-                return Err(err("say where its frames come from, one of `connect`, `spawn` or `file`".into()));
+            if [connect.is_some(), spawn.is_some(), file.is_some(), how.contains_key("camera")?, how.contains_key("screen")?].iter().filter(|x| **x).count() != 1 {
+                return Err(err("say where its frames come from, one of `connect`, `spawn`, `file`, `camera` or `screen`".into()));
             }
             let colour = match (how.get::<Option<String>>("colour")?.as_deref(), how.get::<Option<String>>("range")?.as_deref()) {
                 (None, None) => None,
@@ -1477,7 +1526,9 @@ impl LuauScript {
                     },
                 }),
             };
-            let feed = if let Some(to) = connect {
+            let feed = if let Some(kind) = capture {
+                capture_feed(kind, how.get(kind)?).map_err(err)?
+            } else if let Some(to) = connect {
                 let wait = Duration::from_secs_f64(how.get::<Option<f64>>("wait")?.unwrap_or(5.0).clamp(0.0, 600.0));
                 let hosts = c.lock().unwrap().permissions.hosts.clone();
                 stream_dial(&to, wait, &hosts).map_err(err)?

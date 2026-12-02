@@ -399,6 +399,68 @@ pub enum Feed {
     File { data: Vec<u8>, fps: f32, looping: bool },
     /// Only what the logic pushes (`stream.push`).
     Pushed,
+    /// Frames made in this process by a producer —a camera, a monitor (`capture`)—, on a thread of
+    /// the source's own: it hands each to the `Producer` until that says the source is closed,
+    /// and returns when its frames end (`Ok`) or fail (`Err`, said as the source's error).
+    /// `capture` is what it captures, `"camera"` or `"screen"`: while it does, the scene reads
+    /// `camera.on` / `screen.on` (`Taken::capturing`), and a line is logged when it starts and stops.
+    Produce { capture: &'static str, run: Box<dyn FnOnce(&Producer) -> Result<(), String> + Send> },
+}
+
+/// What a producer (`Feed::Produce`) hands its frames to.
+pub struct Producer {
+    source: Arc<Source>,
+}
+
+impl Producer {
+    /// A frame made: it replaces the one waiting, as any source's. False once the source is closed:
+    /// the producer stops then, and lets its device go.
+    pub fn send(&self, kind: Kind, width: u32, height: u32, data: Vec<u8>) -> bool {
+        if self.closed() {
+            return false;
+        }
+        self.source.arrived(Message { kind, width, height, micros: 0, data });
+        true
+    }
+
+    pub fn closed(&self) -> bool {
+        self.source.lock().closed
+    }
+
+    /// Whether the scene draws it now. Once it has a first frame, a producer whose frames cost
+    /// (a monitor copied) may rest while nobody looks.
+    pub fn drawn(&self) -> bool {
+        self.source.drawn.load(Ordering::Acquire)
+    }
+
+    /// Waits that long, or until the source is closed: false if it was.
+    pub fn rest(&self, d: Duration) -> bool {
+        let until = Instant::now() + d;
+        let mut s = self.source.lock();
+        while !s.closed {
+            let now = Instant::now();
+            if now >= until {
+                return true;
+            }
+            s = self.source.cv.wait_timeout(s, until - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        false
+    }
+
+    /// How its YUV frames are made colour, as the device says (BT.601 or 709, the range).
+    pub fn colour(&self, c: Colour) {
+        self.source.lock().colour = Some(c);
+    }
+
+    /// The device is open and capturing: logged once (`camera · cam: on, /dev/video0 1280×720 MJPG`).
+    pub fn started(&self, what: &str) {
+        if let Some(kind) = self.source.capture
+            && !self.source.capturing.swap(true, Ordering::AcqRel)
+        {
+            eprintln!("{kind} · {}: on, {what}", self.source.name);
+        }
+        wake();
+    }
 }
 
 /// What a source is opened with.
@@ -430,6 +492,8 @@ struct State {
     fps: f32,
     last_arrival: Option<Instant>,
     answer: Option<Box<dyn Write + Send>>,
+    /// How a producer said its YUV is made colour (`Producer::colour`), over the opening's.
+    colour: Option<Colour>,
 }
 
 pub struct Source {
@@ -444,6 +508,10 @@ pub struct Source {
     cut: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// A file played on the film's clock, frame by frame, in the render (`take`).
     film: Option<Mutex<FilmFile>>,
+    /// What it captures (`Feed::Produce`): `"camera"`, `"screen"`, or nothing.
+    capture: Option<&'static str>,
+    /// Its producer said it is capturing, and it has not been logged as stopped yet.
+    capturing: AtomicBool,
 }
 
 struct FilmFile {
@@ -466,7 +534,14 @@ struct Registry {
     shown: HashMap<String, (u32, u32, u32)>,
     /// What the scene was last told of each source (`READINGS`), to tell it only what changes.
     told: HashMap<String, [f32; READINGS.len()]>,
+    /// And of what is captured (`CAPTURES`).
+    told_capturing: [f32; CAPTURES.len()],
 }
+
+/// What a scene that declares `services: "camera"` or `"screen"` reads while one of its sources
+/// captures it —from the moment it is opened until it is closed, ends or fails—: a pilot light
+/// for the person, set by the render without the logic.
+pub const CAPTURES: [(&str, &str); 2] = [("camera", "camera.on"), ("screen", "screen.on")];
 
 /// What a scene reads of a source it declares (`image cam = stream "cam"`), as facts the render
 /// sets without the logic: `stream.cam.width`, `.height` (of the frame shown), `.fps` (as they
@@ -500,6 +575,15 @@ impl Source {
         self.m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A capture that was on is off: logged once, however it stopped.
+    fn stopped(&self, why: &str) {
+        if let Some(kind) = self.capture
+            && self.capturing.swap(false, Ordering::AcqRel)
+        {
+            eprintln!("{kind} · {}: off{why}", self.name);
+        }
+    }
+
     fn report(&self, s: &State) -> SysValue {
         let mut m = vec![
             ("name".to_owned(), SysValue::Text(self.name.clone())),
@@ -530,6 +614,12 @@ impl Source {
             s.status = status;
             self.report(&s)
         };
+        let status = self.lock().status.clone();
+        match status {
+            Status::Ended => self.stopped(" (its frames ended)"),
+            Status::Error(_) => self.stopped(" (an error)"),
+            _ => {}
+        }
         (self.tell)(told);
         self.cv.notify_all();
         // The scene reads it too (`stream.NAME.live`…): the render is woken to tell it.
@@ -560,7 +650,7 @@ impl Source {
     /// The decoding thread: the newest message, when the scene draws the source (or it has none yet).
     fn decode_loop(self: Arc<Self>) {
         loop {
-            let (m, seq, spare) = {
+            let (m, seq, spare, colour) = {
                 let mut s = self.lock();
                 loop {
                     if s.closed {
@@ -588,9 +678,9 @@ impl Source {
                     s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner());
                 }
                 let (m, seq) = s.latest.take().unwrap();
-                (m, seq, s.spare.take())
+                (m, seq, s.spare.take(), s.colour)
             };
-            match decode(m, seq, self.colour, spare) {
+            match decode(m, seq, colour.or(self.colour), spare) {
                 Ok(frame) => {
                     let size = (frame.width, frame.height);
                     let first = {
@@ -630,11 +720,16 @@ pub fn open(name: &str, o: Opening) -> Result<(), String> {
         return Err(format!("a source's name has no '?' and is not empty: \"{name}\""));
     }
     close(name);
+    let mut produce = None;
     let (read, answer, cut, file, dial) = match o.feed {
         Feed::Connection { read, answer, cut } => (Some(read), answer, cut, None, None),
         Feed::Dial(dial) => (None, None, None, None, Some(dial)),
         Feed::File { data, fps, looping } => (None, None, None, Some((data, fps, looping)), None),
         Feed::Pushed => (None, None, None, None, None),
+        Feed::Produce { capture, run } => {
+            produce = Some((capture, run));
+            (None, None, None, None, None)
+        }
     };
     let film = match &file {
         Some((data, fps, looping)) if crate::clock::is_virtual() => {
@@ -648,8 +743,9 @@ pub fn open(name: &str, o: Opening) -> Result<(), String> {
         r.next += 1;
         PAGE_BASE + r.next
     };
-    let state = State { latest: None, ready: None, spare: None, received: 0, dropped: 0, shown: 0, answered: 0, status: Status::Opening, size: (0, 0), closed: false, decoded_any: false, fps: 0.0, last_arrival: None, answer };
-    let source = Arc::new(Source { name: name.to_owned(), page, m: Mutex::new(state), cv: Condvar::new(), drawn: AtomicBool::new(false), colour: o.colour, tell: o.tell, cut: Mutex::new(cut), film });
+    let state = State { latest: None, ready: None, spare: None, received: 0, dropped: 0, shown: 0, answered: 0, status: Status::Opening, size: (0, 0), closed: false, decoded_any: false, fps: 0.0, last_arrival: None, answer, colour: None };
+    let capture = produce.as_ref().map(|p| p.0);
+    let source = Arc::new(Source { name: name.to_owned(), page, m: Mutex::new(state), cv: Condvar::new(), drawn: AtomicBool::new(false), colour: o.colour, tell: o.tell, cut: Mutex::new(cut), film, capture, capturing: AtomicBool::new(false) });
     registry().sources.insert(name.to_owned(), source.clone());
     (source.tell)(source.report(&source.lock()));
     if source.film.is_some() {
@@ -658,6 +754,22 @@ pub fn open(name: &str, o: Opening) -> Result<(), String> {
     let thread = |what: &str| std::thread::Builder::new().name(format!("stream {what} {name}"));
     let s = source.clone();
     thread("decode").spawn(move || s.decode_loop()).map_err(|e| e.to_string())?;
+    if let Some((_, run)) = produce {
+        // The scene reads `camera.on` from the moment it is asked for: woken to tell it.
+        wake();
+        let s = source.clone();
+        thread("capture").spawn(move || {
+            let producer = Producer { source: s.clone() };
+            let done = run(&producer);
+            if s.lock().closed {
+                return;
+            }
+            match done {
+                Ok(()) => s.set_status(Status::Ended),
+                Err(e) => s.set_status(Status::Error(e)),
+            }
+        }).map_err(|e| e.to_string())?;
+    }
     if read.is_some() || dial.is_some() {
         let s = source.clone();
         thread("read").spawn(move || {
@@ -799,6 +911,7 @@ pub fn close(name: &str) -> bool {
     if let Some(cut) = source.cut.lock().unwrap_or_else(|e| e.into_inner()).take() {
         cut();
     }
+    source.stopped("");
     registry().gone.push(source.page);
     wake();
     true
@@ -824,6 +937,8 @@ pub struct Taken {
     /// The sources whose readings changed (`READINGS`, in that order), by name: a source closed
     /// is all zeros.
     pub states: Vec<(String, [f32; READINGS.len()])>,
+    /// What is being captured now, where it changed: `("camera.on", 1.0)`, `("screen.on", 0.0)`.
+    pub capturing: Vec<(&'static str, f32)>,
 }
 
 impl Taken {
@@ -873,6 +988,14 @@ pub fn take() -> Taken {
         let live = shown.is_some() && st.status == Status::Live;
         let fps = if live { st.fps.round() } else { 0.0 };
         now.insert(src.name.clone(), [w as f32, h as f32, fps, flag(live), flag(st.status == Status::Ended), flag(matches!(st.status, Status::Error(_)))]);
+    }
+    for (k, (kind, fact)) in CAPTURES.iter().enumerate() {
+        let on = sources.iter().any(|s| s.capture == Some(*kind) && { let st = s.lock(); !st.closed && matches!(st.status, Status::Opening | Status::Live) });
+        let v = flag(on);
+        if r.told_capturing[k] != v {
+            r.told_capturing[k] = v;
+            taken.capturing.push((*fact, v));
+        }
     }
     let gone: Vec<String> = r.told.keys().filter(|n| !now.contains_key(*n)).cloned().collect();
     for name in gone {
