@@ -412,10 +412,11 @@ impl Writer {
 
 /// Where a program the logic starts runs: the scene's folder, or `{ cwd = "tools" }`
 /// (relative to it, or absolute).
-/// A local connection to a feeder, made on the source's own thread: `unix:/path` (where there are
-/// Unix sockets), or `host:port` on this machine only (127.0.0.1, ::1, localhost). Tried again
-/// for `wait` while nobody answers: a feeder started just before is still opening its socket.
-fn stream_dial(to: &str, wait: Duration) -> Result<crate::stream::Feed, String> {
+/// A connection to a feeder, made on the source's own thread: `unix:/path` (where there are
+/// Unix sockets), or `host:port`, on this machine (127.0.0.1, ::1, localhost) or on another the
+/// scene declares in `hosts:`. Tried again for `wait` while nobody answers: a feeder started just
+/// before is still opening its socket.
+fn stream_dial(to: &str, wait: Duration, hosts: &[String]) -> Result<crate::stream::Feed, String> {
     use crate::stream::Feed;
     if let Some(path) = to.strip_prefix("unix:") {
         #[cfg(unix)]
@@ -438,18 +439,24 @@ fn stream_dial(to: &str, wait: Duration) -> Result<crate::stream::Feed, String> 
         #[cfg(not(unix))]
         return Err(format!("there are no Unix sockets on this system: connect to \"127.0.0.1:port\" (or spawn the feeder), not \"unix:{path}\""));
     }
-    use std::net::ToSocketAddrs;
-    let addresses: Vec<std::net::SocketAddr> = to.to_socket_addrs().map_err(|e| format!("\"{to}\" is not host:port ({e})"))?.collect();
-    if addresses.is_empty() || !addresses.iter().all(|a| a.ip().is_loopback()) {
-        return Err(format!("a live picture comes from this machine: \"{to}\" is not 127.0.0.1, ::1 or localhost"));
-    }
+    // Another machine only if the scene declares it (`hosts:`): checked as written, before any
+    // name is looked up. The lookup and the connection are the source's thread's.
+    let (host, _) = crate::permissions::split_host(to);
+    let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    crate::permissions::host_allowed(hosts, to, loopback)?;
+    let to = to.to_owned();
     Ok(Feed::Dial(Box::new(move || {
+        use std::net::ToSocketAddrs;
         let until = Instant::now() + wait;
         let s = loop {
-            match std::net::TcpStream::connect(&addresses[..]) {
+            let tried = to.to_socket_addrs().map_err(|e| format!("\"{to}\" is not host:port ({e})")).and_then(|a| {
+                let a: Vec<std::net::SocketAddr> = a.collect();
+                std::net::TcpStream::connect(&a[..]).map_err(|e| format!("cannot connect to {to}: {e}"))
+            });
+            match tried {
                 Ok(s) => break s,
                 Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Err(format!("cannot connect to {}: {e}", addresses[0])),
+                Err(e) => return Err(e),
             }
         };
         let _ = s.set_nodelay(true);
@@ -1472,7 +1479,8 @@ impl LuauScript {
             };
             let feed = if let Some(to) = connect {
                 let wait = Duration::from_secs_f64(how.get::<Option<f64>>("wait")?.unwrap_or(5.0).clamp(0.0, 600.0));
-                stream_dial(&to, wait).map_err(err)?
+                let hosts = c.lock().unwrap().permissions.hosts.clone();
+                stream_dial(&to, wait, &hosts).map_err(err)?
             } else if let Some(command) = spawn {
                 let Some((program, args)) = command.split_first() else { return Err(err("`spawn` names a program: { \"prog\", \"arg\", … }".into())) };
                 check_command_permission(&c, program, args)?;

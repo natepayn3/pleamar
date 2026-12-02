@@ -108,6 +108,10 @@ pub fn fingerprint(p: &Plugin) -> String {
     if !p.permissions.env.is_empty() {
         asks.push_str(&format!("|env:{}", p.permissions.env.join(",")));
     }
+    // The same for `hosts:`.
+    if !p.permissions.hosts.is_empty() {
+        asks.push_str(&format!("|hosts:{}", p.permissions.hosts.join(",")));
+    }
     format!("{:016x}", fnv(code.into_iter().chain(asks.bytes()).chain(named_files(p))))
 }
 
@@ -154,6 +158,52 @@ pub fn approve(p: &Plugin) -> Result<(), String> {
     std::fs::write(&path, serde_json::to_string_pretty(&all).unwrap()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether a host may be written in `hosts:`: a name or an address, with a port or without
+/// (`cam.local`, `192.168.1.50:554`, `[fe80::1]:8080`, `fe80::1`; `:*` is any port, as no port
+/// is). Said wrong, why.
+pub fn host_declared(h: &str) -> Result<(), String> {
+    let (host, port) = split_host(h);
+    let fine_name = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+    if !fine_name || port.is_some_and(|p| p != "*" && p.parse::<u16>().is_err()) {
+        return Err(format!("hosts: \"{h}\" is not a host: a name or an address, with :port or without (\"cam.local\", \"192.168.1.50:554\")"));
+    }
+    Ok(())
+}
+
+/// A host as written, and its port if it says one: `cam.local:554` → (`cam.local`, 554),
+/// `[fe80::1]:80` → (`fe80::1`, 80), `fe80::1` → (`fe80::1`, none). Names compared without case.
+pub fn split_host(h: &str) -> (String, Option<&str>) {
+    let h = h.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        if let Some((host, after)) = rest.split_once(']') {
+            return (host.to_ascii_lowercase(), after.strip_prefix(':'));
+        }
+    }
+    match h.rsplit_once(':') {
+        // More than one colon and no brackets: an IPv6 address alone.
+        Some((host, port)) if !host.contains(':') => (host.to_ascii_lowercase(), Some(port)),
+        _ => (h.to_ascii_lowercase(), None),
+    }
+}
+
+/// May a live picture be fed from `to` (`host:port`, as `connect` says it)? This machine always;
+/// another one only if `hosts:` names it, as written there: the same name or address, and the same
+/// port if the declaration says one. Refused, what to declare.
+pub fn host_allowed(declared: &[String], to: &str, loopback: bool) -> Result<(), String> {
+    if loopback {
+        return Ok(());
+    }
+    let (host, port) = split_host(to);
+    let fits = declared.iter().any(|d| {
+        let (dh, dp) = split_host(d);
+        dh == host && dp.is_none_or(|dp| dp == "*" || Some(dp) == port)
+    });
+    if fits {
+        return Ok(());
+    }
+    Err(format!("the scene does not let a live picture come from \"{to}\", another machine. If it should, declare it in the .plm: permissions {{ services: \"stream\"; hosts: \"{to}\" }}"))
+}
+
 /// What it asks for, said so that it is understood, and warning about what asking for everything is.
 pub fn describe(p: &Permissions) -> String {
     let list = |l: &[String], flag: &dyn Fn(&str) -> bool| match l {
@@ -167,6 +217,9 @@ pub fn describe(p: &Permissions) -> String {
     let mut s = format!("commands: {} · services: {}", list(&p.commands, &is_interpreter), list(&p.services, &says_to_all));
     if !p.env.is_empty() {
         s.push_str(&format!(" · variables: {}", list(&p.env, &|x| loads_code(x))));
+    }
+    if !p.hosts.is_empty() {
+        s.push_str(&format!(" · hosts: {}", p.hosts.join(", ")));
     }
     if p.commands.iter().any(|o| is_interpreter(o)) {
         s.push_str(" · ⚠ an interpreter runs whatever it is told: that is asking for everything");
@@ -218,6 +271,7 @@ pub fn ask(scene: &str, yes_to_all: bool, only: Option<&str>, json: bool) -> i32
                     "commands": p.permissions.commands,
                     "services": p.permissions.services,
                     "env": p.permissions.env,
+                    "hosts": p.permissions.hosts,
                     "summary": describe(&p.permissions),
                 })
             })
@@ -263,16 +317,16 @@ pub fn ask(scene: &str, yes_to_all: bool, only: Option<&str>, json: bool) -> i32
 mod tests {
     #[test]
     fn with_none_granted_nothing_is_given() {
-        let p = crate::scene::Permissions { commands: vec!["touch".into()], services: vec!["files.write".into()], env: vec![] };
+        let p = crate::scene::Permissions { commands: vec!["touch".into()], services: vec!["files.write".into()], ..Default::default() };
         assert_eq!(super::granted_if(false, p.clone()), p);
         assert_eq!(super::granted_if(true, p), crate::scene::Permissions::default());
     }
 
-    use super::{Permissions, describe, env_refused};
+    use super::{Permissions, describe, env_refused, host_allowed, host_declared};
 
     #[test]
     fn telling_every_scene_is_flagged_and_telling_one_is_not() {
-        let p = |services: &[&str]| Permissions { commands: Vec::new(), services: services.iter().map(|s| s.to_string()).collect(), env: Vec::new() };
+        let p = |services: &[&str]| Permissions { services: services.iter().map(|s| s.to_string()).collect(), ..Default::default() };
         let one = describe(&p(&["say:bar"]));
         assert!(!one.contains('⚠'), "{one}");
         let all = describe(&p(&["audio", "say:*"]));
@@ -299,5 +353,25 @@ mod tests {
         assert!(env_refused(&["MY_TOKEN".into()], true, "MY_TOKEN").is_none());
         assert!(env_refused(&none, false, "WAYLAND_DISPLAY").is_none());
         assert!(env_refused(&none, false, "CHECKUPDATES_DB").is_none());
+    }
+
+    #[test]
+    fn another_machine_feeds_a_live_picture_only_if_declared() {
+        let declared: Vec<String> = vec!["192.168.1.50:554".into(), "Cam.local".into(), "[fe80::1]:8080".into()];
+        assert!(host_allowed(&[], "127.0.0.1:47011", true).is_ok(), "this machine needs nothing");
+        assert!(host_allowed(&declared, "192.168.1.50:554", false).is_ok());
+        assert!(host_allowed(&declared, "cam.local:9000", false).is_ok(), "a host declared without a port, any port; names without case");
+        assert!(host_allowed(&declared, "[fe80::1]:8080", false).is_ok());
+        let refused = host_allowed(&declared, "192.168.1.50:80", false).unwrap_err();
+        assert!(refused.contains("hosts: \"192.168.1.50:80\""), "it says what to declare: {refused}");
+        assert!(host_allowed(&declared, "192.168.1.51:554", false).is_err());
+        assert!(host_allowed(&[], "example.com:80", false).is_err());
+        for fine in ["cam.local", "192.168.1.50:554", "[fe80::1]:8080", "fe80::1", "cam.local:*"] {
+            assert!(host_declared(fine).is_ok(), "{fine}");
+        }
+        for wrong in ["", "cam local", "http://cam.local", "cam.local:99999"] {
+            assert!(host_declared(wrong).is_err(), "{wrong}");
+        }
+        assert!(describe(&Permissions { services: vec!["stream".into()], hosts: declared, ..Default::default() }).contains("hosts: 192.168.1.50:554, Cam.local"));
     }
 }

@@ -24,7 +24,7 @@ pub(crate) const PER_FILE: usize = 1_000_000;
 /// The version of the language this program understands. The first number changes
 /// when something written stops being valid; the second, when something is added. A file
 /// can say which one it needs (`language 0.1`) and find out on load, not halfway through.
-pub const VERSION: (u32, u32) = (0, 14);
+pub const VERSION: (u32, u32) = (0, 15);
 
 #[derive(Debug)]
 pub struct CompileError {
@@ -774,6 +774,41 @@ mod tests {
         assert!(files.iter().any(|f| f.ends_with("lib/demo/a.plm")), "{files:?}");
         assert!(files.iter().any(|f| f.ends_with("parts/bar.plm")), "{files:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Language 0.15: `image cam = stream "cam"` is a live text that says `stream:cam` and the
+    /// facts the render sets for it; `hosts:` in `permissions` is read one or several to a string.
+    /// A name that cannot be read as `stream.NAME.live`, or a host that is not one, is refused.
+    #[test]
+    fn a_live_picture_is_declared_with_what_the_scene_reads_of_it() {
+        let path = std::env::temp_dir().join(format!("pleamar-stream-{}.plm", std::process::id()));
+        let read = |source: &str| {
+            std::fs::write(&path, source).unwrap();
+            super::read_file(path.to_str().unwrap())
+        };
+        let (scene, _) = read("language 0.15
+scene S {
+    surface { size: 400, 300 }
+    permissions { services: \"stream\"; hosts: \"192.168.1.50:554, cam.local\", \"[fe80::1]:8080\" }
+    image cam = stream \"cam\", 0, 0
+    image cam { at: 0, 0; size: 400, 300; fit: contain; opacity: if(stream.cam.live, 1, 0.5) }
+    text \"{stream.cam.width}×{stream.cam.height} {stream.cam.fps}\" { at: 10, 290; size: 12 }
+}
+").unwrap();
+        for reading in crate::stream::READINGS {
+            assert!(scene.facts.iter().any(|f| f.0 == format!("stream.cam.{reading}")), "stream.cam.{reading}");
+        }
+        assert!(scene.types.iter().any(|(n, t)| n == "stream.cam.live" && *t == crate::scene::FactType::Bool));
+        assert!(scene.texts.iter().any(|t| t.1 == "stream:cam"), "the live text it is underneath");
+        assert_eq!(scene.permissions.hosts, ["192.168.1.50:554", "cam.local", "[fe80::1]:8080"]);
+        let wrong = read("scene S {\n    surface { size: 10, 10 }\n    image cam = stream \"my cam\", 0, 0\n}\n");
+        assert!(wrong.is_err_and(|e| e.contains("a source's name is letters, digits and _")));
+        let wrong = read("scene S {\n    surface { size: 10, 10 }\n    permissions { hosts: \"http://cam.local\" }\n}\n");
+        assert!(wrong.is_err_and(|e| e.contains("is not a host")));
+        // A 0.14 scene, which knows nothing of either, is read as it was.
+        let (old, _) = read("language 0.14\nscene S {\n    surface { size: 10, 10 }\n    text t = \"stream:x\"\n    image i = from t, 0, 0\n    image i { at: 0, 0; size: 10, 10 }\n}\n").unwrap();
+        assert!(old.permissions.hosts.is_empty() && !old.facts.iter().any(|f| f.0.starts_with("stream.")));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Language 0.13: `zoom:` on a surface is an expression read while it runs —a fact, a `let`,

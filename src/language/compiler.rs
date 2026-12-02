@@ -3491,9 +3491,9 @@ impl<'a> Compiler<'a> {
                 "service" => self.service(n, &mut c)?,
                 "windows" => self.windows(n, &mut c)?,
                 "permissions" => {
-                    // permissions { run: "date", "notify-send";  services: "audio", "apps";  env: "PATH" }
+                    // permissions { run: "date", "notify-send";  services: "audio", "apps";  env: "PATH";  hosts: "cam.local" }
                     let mut p = self.properties(n, vocab::properties("permissions"))?;
-                    for (key, target) in [("run", 0), ("services", 1), ("env", 2)] {
+                    for (key, target) in [("run", 0), ("services", 1), ("env", 2), ("hosts", 3)] {
                         let Some(c) = p.get_mut(key) else { continue };
                         let mut list = vec![c.string()?];
                         while c.sym(",") {
@@ -3511,7 +3511,18 @@ impl<'a> Compiler<'a> {
                         match target {
                             0 => owner.commands = list,
                             1 => owner.services = list,
-                            _ => owner.env = list,
+                            2 => owner.env = list,
+                            // One or several to a string, by commas: `"192.168.1.50:554, cam.local"`.
+                            _ => {
+                                let mut hosts = Vec::new();
+                                for h in list.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|h| !h.is_empty()) {
+                                    if let Err(m) = crate::permissions::host_declared(h) {
+                                        return Err(CompileError::at(n.line, n.col, m));
+                                    }
+                                    hosts.push(h.to_owned());
+                                }
+                                owner.hosts = hosts;
+                            }
                         }
                     }
                 }
@@ -3672,6 +3683,35 @@ impl<'a> Compiler<'a> {
                             }
                         };
                         ImageSource::Live(t)
+                    } else if c.word("stream") {
+                        // `stream "cam"` (0.15): a live source's frames (`stream.open` in the logic).
+                        // Underneath, a live text that says `stream:cam`, and the facts the render
+                        // sets for it, `stream.cam.width`, `.height`, `.fps`, `.live`, `.ended`, `.error`.
+                        let key = c.string()?;
+                        if key.is_empty() || !key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                            return c.error(format!("a source's name is letters, digits and _, as `stream.{{name}}.live` reads it: \"{key}\" is not one"));
+                        }
+                        let full = format!("·stream.{key}");
+                        let t = match self.texts.get(&full) {
+                            Some(t) => *t,
+                            None => {
+                                let t = self.e.live_text(interned(&full), &format!("stream:{key}"));
+                                self.texts.insert(full, t);
+                                t
+                            }
+                        };
+                        for reading in crate::stream::READINGS {
+                            let fact = format!("stream.{key}.{reading}");
+                            if !self.facts.contains_key(&fact) {
+                                let h = self.e.fact(interned(&fact), 0.0);
+                                // The logic reads `live`, `ended` and `error` as true or false.
+                                if matches!(reading, "live" | "ended" | "error") {
+                                    self.e.types.push((fact.clone(), FactType::Bool));
+                                }
+                                self.facts.insert(fact, h);
+                            }
+                        }
+                        ImageSource::Live(t)
                     } else if c.word("from") {
                         // Whichever a live text says: that is how the logic chooses an image.
                         let t = self.global(&c.id("the name of a text")?);
@@ -3680,7 +3720,7 @@ impl<'a> Compiler<'a> {
                             None => return self.unknown(&c, "no text", &t, self.texts.keys().collect()),
                         }
                     } else {
-                        return c.error("an image is `icon \"name\"`, `file \"path\"`, `pixels \"path\"`, `data \"name\"` or `from some_text`");
+                        return c.error("an image is `icon \"name\"`, `file \"path\"`, `pixels \"path\"`, `data \"name\"`, `stream \"name\"` or `from some_text`");
                     };
                     c.expect_sym(",")?;
                     let w = c.num()?;

@@ -3212,6 +3212,9 @@ pub struct Permissions {
     /// The variables `run` and `spawn` may set for a program (`{ env = … }`)
     /// beyond the ones that are always let through: `env: "PATH", "MY_TOKEN"`.
     pub env: Vec<String>,
+    /// The hosts on the network a live picture may be fed from (`stream.open(…, { connect })`),
+    /// as declared: `hosts: "192.168.1.50:554", "cam.local"`. This machine needs none.
+    pub hosts: Vec<String>,
 }
 
 impl Scene {

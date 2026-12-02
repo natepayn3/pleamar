@@ -2386,6 +2386,24 @@ pub fn run(
                 }
             }
         }
+        // The live sources' frames ready now (`stream:NAME`), and those closed. One whose first
+        // frame comes, whose size changes or that goes changes what is drawn: the drawing is made
+        // again. Otherwise only the boxes it is drawn in are painted again, below. And what the
+        // scene reads of those it declares (`stream.cam.live`…), set here as the facts they are,
+        // in time for this round's rules.
+        let streams = if gpu.is_some() { crate::stream::take() } else { Default::default() };
+        if streams.reshaped {
+            compose_memo = None;
+            draw.forget_kept();
+            previous.forget();
+        }
+        for (name, values) in &streams.states {
+            for (reading, v) in crate::stream::READINGS.iter().zip(values) {
+                if let Some(k) = names.fact(&scene, &format!("stream.{name}.{reading}")) {
+                    facts[k] = *v;
+                }
+            }
+        }
         // A list went past the rows its `for`s made (`language::rows`): the scene is read
         // again with more, and comes back as a `ToRender::Scene`.
         if !scene.rows.cut.is_empty() {
@@ -5491,15 +5509,6 @@ pub fn run(
         // `--film … --describe FILE`: what each frame holds, the last one kept.
         if crate::platform::film::on() && crate::agent::describing_to().is_some() {
             draw.collect_texts = true;
-        }
-        // The live sources' frames ready now (`stream:NAME`), and those closed. One whose first
-        // frame comes, whose size changes or that goes changes what is drawn: the drawing is made
-        // again. Otherwise only the boxes it is drawn in are painted again, below.
-        let streams = if gpu.is_some() { crate::stream::take() } else { Default::default() };
-        if streams.reshaped {
-            compose_memo = None;
-            draw.forget_kept();
-            previous.forget();
         }
         let term_versions = crate::terminal::versions(&draw.terminals);
         let same_scene = !draw.timed

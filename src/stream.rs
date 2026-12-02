@@ -464,7 +464,14 @@ struct Registry {
     gone: Vec<u32>,
     /// What the card shows of each source now: its page and size (`slot`).
     shown: HashMap<String, (u32, u32, u32)>,
+    /// What the scene was last told of each source (`READINGS`), to tell it only what changes.
+    told: HashMap<String, [f32; READINGS.len()]>,
 }
+
+/// What a scene reads of a source it declares (`image cam = stream "cam"`), as facts the render
+/// sets without the logic: `stream.cam.width`, `.height` (of the frame shown), `.fps` (as they
+/// arrive, whole), `.live` (it has a frame and its feed goes on), `.ended`, `.error`.
+pub const READINGS: [&str; 6] = ["width", "height", "fps", "live", "ended", "error"];
 
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
 static WAKER: OnceLock<Mutex<Sender<crate::scene::ToRender>>> = OnceLock::new();
@@ -525,6 +532,8 @@ impl Source {
         };
         (self.tell)(told);
         self.cv.notify_all();
+        // The scene reads it too (`stream.NAME.live`…): the render is woken to tell it.
+        wake();
     }
 
     /// A message has arrived: it replaces the one waiting, if any (that one is dropped undecoded).
@@ -812,6 +821,9 @@ pub struct Taken {
     pub frames: Vec<(u32, Frame)>,
     pub gone: Vec<u32>,
     pub reshaped: bool,
+    /// The sources whose readings changed (`READINGS`, in that order), by name: a source closed
+    /// is all zeros.
+    pub states: Vec<(String, [f32; READINGS.len()])>,
 }
 
 impl Taken {
@@ -849,6 +861,28 @@ pub fn take() -> Taken {
         let now = (*page, f.width, f.height);
         if r.shown.insert(name, now) != Some(now) {
             taken.reshaped = true;
+        }
+    }
+    // What the scene reads of each, where it changed.
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    let mut now: HashMap<String, [f32; READINGS.len()]> = HashMap::new();
+    for src in &sources {
+        let st = src.lock();
+        let shown = r.shown.get(&src.name).copied();
+        let (w, h) = shown.map_or((0, 0), |s| (s.1, s.2));
+        let live = shown.is_some() && st.status == Status::Live;
+        let fps = if live { st.fps.round() } else { 0.0 };
+        now.insert(src.name.clone(), [w as f32, h as f32, fps, flag(live), flag(st.status == Status::Ended), flag(matches!(st.status, Status::Error(_)))]);
+    }
+    let gone: Vec<String> = r.told.keys().filter(|n| !now.contains_key(*n)).cloned().collect();
+    for name in gone {
+        r.told.remove(&name);
+        taken.states.push((name, [0.0; READINGS.len()]));
+    }
+    for (name, v) in now {
+        if r.told.get(&name) != Some(&v) {
+            r.told.insert(name.clone(), v);
+            taken.states.push((name, v));
         }
     }
     taken
@@ -1274,6 +1308,35 @@ mod tests {
         assert!(close("t-newest"));
         assert!(take().gone.contains(&source.page));
         assert_eq!(slot("t-newest"), None);
+    }
+
+    #[test]
+    fn the_scene_is_told_how_a_source_goes_only_when_it_changes() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen: Vec<[f32; READINGS.len()]> = Vec::new();
+        fn gather(seen: &mut Vec<[f32; READINGS.len()]>, until: &dyn Fn(&[f32; READINGS.len()]) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                for (n, v) in take().states {
+                    if n == "t-read" {
+                        seen.push(v);
+                    }
+                }
+                if seen.last().is_some_and(until) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "never told: {seen:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        push("t-read", jpeg(32, 16, [0, 0, 0]), || Box::new(|_| {})).unwrap();
+        gather(&mut seen, &|v| v[3] == 1.0);
+        assert_eq!(&seen.last().unwrap()[..2], &[32.0, 16.0], "its size, once it is live");
+        let told = seen.len();
+        assert!(take().states.iter().all(|(n, _)| n != "t-read"), "nothing new, nothing told");
+        assert_eq!(seen.len(), told);
+        close("t-read");
+        gather(&mut seen, &|v| v.iter().all(|x| *x == 0.0));
     }
 
     #[test]
