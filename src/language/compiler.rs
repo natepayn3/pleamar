@@ -2613,6 +2613,14 @@ impl<'a> Compiler<'a> {
             return Ok(e.clone());
         }
         let g = self.global(n);
+        // A named layout inside a copy (a `for`'s row, a `repeat`'s turn) keeps how much it takes up in
+        // that copy, under its whole name (`srow#m3.height`): read after it, by what follows it there.
+        if g != n {
+            if let Some((s, e)) = self.scopes.iter().rev().find_map(|s| s.exprs.get(&g).map(|e| (s, e))) {
+                stamp::read_from(s, &g);
+                return Ok(e.clone());
+            }
+        }
         let r = self.resolve_global(c, &g);
         if let Some((tokens, at)) = noting {
             *self.resolved_name.borrow_mut() = Some((tokens, at, g));
