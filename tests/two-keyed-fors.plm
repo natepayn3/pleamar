@@ -1,0 +1,23 @@
+// expect: ok
+language 0.9
+// Two lists walked by identity in the same column: each places its own rows, the second after
+// all of the first. A record the first one gains goes among its own, not among the second's.
+scene TwoKeyedFors {
+    surface { size: 300, 300 }
+    model a max 8 { id: number; t: text }
+    model b max 8 { id: number; t: text }
+    column list { at: 0, 0; padding: 10; gap: 4
+        text "head" { size: 12; color: #888888 }
+        for x in a key x.id {
+            row { size: 200, 20; fill: #ddeeff
+                text x.t { size: 12; color: #000000 }
+            }
+        }
+        for y in b key y.id {
+            row { size: 200, 30; fill: #ffeedd
+                text y.t { size: 12; color: #000000 }
+            }
+        }
+        text "foot" { size: 12; color: #888888 }
+    }
+}

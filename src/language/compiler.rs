@@ -8170,6 +8170,9 @@ impl<'a> Compiler<'a> {
             /// A copy of a `for … key`: its record's place in the list, which says where it
             /// goes (after what the records before it take), whatever copy it is.
             keyed: Option<Expr>,
+            /// Which `for` made that copy (where it is written) and which of its copies it is:
+            /// the copies of one `for` are placed among themselves, not among another's.
+            keyed_by: Option<(usize, usize)>,
             /// A copy of a window the layout works out: where the window starts.
             windowed: Option<Expr>,
         }
@@ -8302,6 +8305,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             let mut keyed: Option<Expr> = None;
+            let mut keyed_by: Option<(usize, usize)> = None;
             let mut windowed: Option<Expr> = None;
             for e in &self.scopes[self.scopes.len() - extra..] {
                 if let Some(w) = e.exprs.get("·window") {
@@ -8312,6 +8316,7 @@ impl<'a> Compiler<'a> {
                 }
                 if let Some(p) = e.exprs.get("·place") {
                     keyed = Some(p.clone());
+                    keyed_by = e.row_of.as_ref().map(|r| (r.site, r.k));
                 }
             }
             if let Some(f) = &forced {
@@ -8380,6 +8385,7 @@ impl<'a> Compiler<'a> {
                 place,
                 own_instrs: instr + 1..self.e.instrs.len(),
                 keyed,
+                keyed_by,
                 windowed,
             };
             match forced {
@@ -8466,20 +8472,39 @@ impl<'a> Compiler<'a> {
         let mut running = padding.clone();
         // The copies of a `for … key`: each one after what the records before it take, worked
         // out in order of their places (`Behavior::Places`). They used to be as long as the first.
-        let mut keyed_places: Vec<Expr> = Vec::new();
-        let mut keyed_lengths: Vec<Expr> = Vec::new();
-        let mut keyed_at: Vec<Option<PropId>> = Vec::new();
+        // Each `for` places its own copies: two in the same layout are two runs, the second
+        // after all of the first —its places start at 0 again, and sorted together a record
+        // the first one gained went among the second one's—.
+        let mut keyed_runs: Vec<(Vec<Expr>, Vec<Expr>, Vec<PropId>, Option<Expr>)> = Vec::new();
+        let mut keyed_at: Vec<Option<(PropId, usize)>> = Vec::new();
+        // The run open, if any, and what made its last copy (unknown: one run, as it always was).
+        let mut last_keyed: Option<Option<(usize, usize)>> = None;
         for p in &placed_items {
-            keyed_at.push(p.keyed.as_ref().map(|place| {
-                self.copies += 1;
-                let at = self.e.prop_with(interned(&self.counted("·placed")), 0.0, Spring::LIVELY);
-                keyed_places.push(place.clone());
-                keyed_lengths.push((length_of(p) + gap.clone()) * p.visible.clone());
-                at
-            }));
+            let Some(place) = &p.keyed else {
+                // What is not a copy ends the run (a separator goes in a gap and takes none).
+                if !p.separator {
+                    last_keyed = None;
+                }
+                keyed_at.push(None);
+                continue;
+            };
+            let same_run = match (last_keyed, p.keyed_by) {
+                (Some(Some((site, k))), Some((s, j))) => site == s && j >= k,
+                (Some(None), None) => true,
+                _ => false,
+            };
+            if !same_run {
+                keyed_runs.push(Default::default());
+            }
+            last_keyed = Some(p.keyed_by);
+            self.copies += 1;
+            let at = self.e.prop_with(interned(&self.counted("·placed")), 0.0, Spring::LIVELY);
+            let run = keyed_runs.len() - 1;
+            keyed_runs[run].0.push(place.clone());
+            keyed_runs[run].1.push((length_of(p) + gap.clone()) * p.visible.clone());
+            keyed_runs[run].2.push(at);
+            keyed_at.push(Some((at, run)));
         }
-        // (They start where the layout is when it gets to the first of them: after what goes before the `for`.)
-        let mut keyed_start: Option<Expr> = None;
         // Where each child starts along and how long it is (0 when not there), for `keep: visible`.
         let mut kept_starts: Vec<Expr> = Vec::new();
         let mut kept_lengths: Vec<Expr> = Vec::new();
@@ -8489,8 +8514,9 @@ impl<'a> Compiler<'a> {
             // A separator does not open another gap: it goes in the middle of the one already between its neighbours.
             let mut along = if p.separator { running.clone() - gap.clone() * 0.5 } else { running.clone() };
             // A copy of a `for … key` goes to its record's place: what copy it is says nothing.
-            if let Some(at) = keyed_at[k] {
-                keyed_start.get_or_insert_with(|| along.clone());
+            // (A run starts where the layout is when it gets to its first copy: after what goes before the `for`.)
+            if let Some((at, run)) = keyed_at[k] {
+                keyed_runs[run].3.get_or_insert_with(|| along.clone());
                 along = at.e();
             }
             // A copy of a window the layout works out sits where its record is in the whole list.
@@ -8539,9 +8565,9 @@ impl<'a> Compiler<'a> {
             let last = k + 1 == placed_items.len();
             running = self.shared("along", running + (length_of(p) + if last || p.separator { Expr::K(0.0) } else { gap.clone() }) * p.visible.clone());
         }
-        if let Some(start) = keyed_start {
-            let at: Vec<PropId> = keyed_at.iter().flatten().copied().collect();
-            self.e.behaviors.push(Behavior::Places { places: std::mem::take(&mut keyed_places), lengths: std::mem::take(&mut keyed_lengths), start, at });
+        for (places, lengths, at, start) in keyed_runs {
+            let start = start.expect("every run has its first copy placed");
+            self.e.behaviors.push(Behavior::Places { places, lengths, start, at });
         }
         let (total_along, total_across) = match wrap {
             // A grid measures what its lines do: the last one carries no gap after it.

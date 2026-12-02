@@ -1888,7 +1888,7 @@ mod tests {
     #[test]
     fn stamped_rows_are_the_rows_read() {
         let root = env!("CARGO_MANIFEST_DIR");
-        for scene in ["stamp-chat", "stamp-grid", "stamp-index", "list-key", "list-mixed", "model-and-for", "list-keep", "z-in-for", "zone-in-repeat-in-for", "list-of-a-thousand"] {
+        for scene in ["stamp-chat", "stamp-grid", "stamp-index", "list-key", "list-mixed", "model-and-for", "list-keep", "z-in-for", "zone-in-repeat-in-for", "list-of-a-thousand", "two-keyed-fors"] {
             let path = format!("{root}/tests/{scene}.plm");
             let read = printed(&path, false);
             let stamped = printed(&path, true);

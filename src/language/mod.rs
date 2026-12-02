@@ -1493,5 +1493,50 @@ scene W {
             assert!((got - expected(height)).abs() < 1e-2, "{id}: {got} and it had to be {}", expected(height));
         }
     }
+
+    /// Two `for … key` in the same column: the copies of each are placed among themselves, the
+    /// second's after all of the first's. They were sorted together by their places, and as
+    /// each list's places start at 0 the first's records went among the second's (a1 b1 a2 b2 a3).
+    #[test]
+    fn two_keyed_fors_in_a_column_keep_their_rows_apart() {
+        let path = format!("{}/tests/two-keyed-fors.plm", env!("CARGO_MANIFEST_DIR"));
+        let scene = crate::scenes::from_file::read(&path).unwrap();
+        let mut facts: Vec<f32> = scene.facts.iter().map(|(_, v)| *v).collect();
+        let mut set = |name: &str, v: f32| {
+            let k = scene.facts.iter().position(|(n, _)| *n == name).unwrap_or_else(|| panic!("no fact {name}"));
+            facts[k] = v;
+        };
+        // `a` holds three records, `b` two: each list's places are 0, 1, 2… of its own.
+        for (model, n) in [("a", 3), ("b", 2)] {
+            set(&format!("{model}.count"), n as f32);
+            for k in 0..n {
+                set(&format!("{model}.{k}.__place"), k as f32);
+                set(&format!("{model}.{k}.__there"), 1.0);
+            }
+        }
+        let places: Vec<&Behavior> = scene.behaviors.iter().filter(|b| matches!(b, Behavior::Places { .. })).collect();
+        assert_eq!(places.len(), 2, "one for each `for`");
+        let mut props: Vec<Animated> = scene.props.iter().map(|(_, x, _)| Animated::at(*x, Spring::LIVELY)).collect();
+        // Twice: the second list starts where the first one ends.
+        for _ in 0..2 {
+            for b in &scene.behaviors {
+                match b {
+                    Behavior::Bind { prop, to } => props[prop.0 as usize].x = to.eval(Ctx { props: &props, facts: &facts, seen: None }),
+                    Behavior::Places { places, lengths, start, at } => crate::scene::run_places(places, lengths, start, at, &mut props, &facts, |_| {}),
+                    _ => {}
+                }
+            }
+        }
+        let starts = |b: &Behavior, n: usize| match b {
+            Behavior::Places { at, .. } => at[..n].iter().map(|p| props[p.0 as usize].x).collect::<Vec<f32>>(),
+            _ => unreachable!(),
+        };
+        // After "head" (padding 10, then its height and the gap): rows of 20 and 30, each with a gap of 4.
+        let a = starts(places[0], 3);
+        let b = starts(places[1], 2);
+        assert!(a[1] - a[0] == 24.0 && a[2] - a[1] == 24.0, "a: {a:?}");
+        assert_eq!(b[0], a[2] + 24.0, "b starts after the last of a: a {a:?}, b {b:?}");
+        assert_eq!(b[1] - b[0], 34.0, "b: {b:?}");
+    }
 }
 
