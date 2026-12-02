@@ -190,12 +190,12 @@ else
 fi
 (cd "$src/pleamar" && cargo build --release --quiet) || fail "pleamar did not build"
 if ! $alone; then
-    # The experimental pleamar (`desk = true` in its Cargo.toml, as pleamar-wm's build.rs reads it) needs pleamar-wm built with
-    # `--features exp`: without it the build stops on the `desk` slots it does not cover. pleamar main has no such line.
+    # A pleamar with the `desk` slots (`desk = true` in its Cargo.toml, as pleamar-wm's build.rs reads it: 0.8 on, and the
+    # 0.8.0-exp line before it) needs them in pleamar-wm: `--features exp` (pleamar-wm 0.6.42 on turns them on by itself too).
     wmfeatures=""
     if grep -qE '^[[:space:]]*desk[[:space:]]*=[[:space:]]*true' "$src/pleamar/Cargo.toml"; then
         wmfeatures="--features exp"
-        say "pleamar-wm: built with --features exp (this is the experimental pleamar)"
+        say "pleamar-wm: built with --features exp (this pleamar has the desk slots)"
     fi
     # shellcheck disable=SC2086
     (cd "$src/pleamar-wm" && cargo build --release --quiet $wmfeatures) || fail "pleamar-wm did not build"
