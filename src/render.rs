@@ -1542,10 +1542,10 @@ pub fn run(
                 // it. Kept as it was, a scene that does not move painted its old
                 // list —made before the text was there— and never another: after
                 // a reload its texts stayed unwritten.
+                // (Which stretches of the drawing it changes is seen to before composing.)
                 ToRender::Workshop(p) => {
                     letters.receive(*p);
                     compose_memo = None;
-                    draw.forget_kept();
                 }
                 // A window someone stretches: the sheet changes, and with it what the
                 // scene reads in `screen.width` and `screen.height`.
@@ -5539,6 +5539,10 @@ pub fn run(
         if crate::platform::film::on() && crate::agent::describing_to().is_some() {
             draw.collect_texts = true;
         }
+        // What the workshop delivered since the last composing: only the stretches kept that
+        // asked for it are put together again (a text laid out while a reply streams made
+        // the whole scene again, every stretch of it, at every line).
+        draw.forget_kept_for(letters.take_arrived());
         let term_versions = crate::terminal::versions(&draw.terminals);
         let same_scene = !draw.timed
             && !draw.particles_alive
@@ -5592,7 +5596,7 @@ pub fn run(
                     }
                 }
                 if workshop_came {
-                    draw.forget_kept();
+                    draw.forget_kept_for(letters.take_arrived());
                 }
             }
             for _ in 0..2 {

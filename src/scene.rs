@@ -276,6 +276,12 @@ pub struct Ctx<'a> {
 pub struct Seen {
     facts: Vec<std::cell::Cell<u64>>,
     props: Vec<std::cell::Cell<u64>>,
+    /// The words of each that are not zero, in no order: what is passed on, copied and taken
+    /// is only those. Walking every word was most of putting a drawing together while a big
+    /// scene's list scrolled (ola: 57 000 properties, a hundred stretches a frame, five walks
+    /// of 1 300 words each for a stretch that read a dozen).
+    facts_on: std::cell::RefCell<Vec<u32>>,
+    props_on: std::cell::RefCell<Vec<u32>>,
     /// While something is worked out on its own (`log_from_here`), each read
     /// too, in order: facts with `SEEN_FACT` on.
     logging: std::cell::Cell<bool>,
@@ -294,14 +300,35 @@ pub const SEEN_FACT: u32 = 1 << 31;
 impl Seen {
     /// What it holds in memory (`alloc_report`).
     pub fn heap(&self) -> usize {
-        (self.facts.capacity() + self.props.capacity()) * 8 + self.log.borrow().capacity() * 4
+        (self.facts.capacity() + self.props.capacity()) * 8 + (self.log.borrow().capacity() + self.facts_on.borrow().capacity() + self.props_on.borrow().capacity()) * 4
+    }
+
+    /// Sets bit `k` of `words`, noting its word in `on` if it was all zeros.
+    #[inline]
+    fn set_bit(words: &[std::cell::Cell<u64>], on: &std::cell::RefCell<Vec<u32>>, k: usize) {
+        if let Some(w) = words.get(k >> 6) {
+            let was = w.get();
+            if was == 0 {
+                on.borrow_mut().push((k >> 6) as u32);
+            }
+            w.set(was | 1 << (k & 63));
+        }
     }
     /// Nothing read yet, with room for that many of each.
     pub fn reset(&mut self, facts: usize, props: usize) {
-        self.facts.clear();
-        self.facts.resize(facts.div_ceil(64), std::cell::Cell::new(0));
-        self.props.clear();
-        self.props.resize(props.div_ceil(64), std::cell::Cell::new(0));
+        // As long as it was: only the words with something are cleared.
+        for (words, on, n) in [(&mut self.facts, &self.facts_on, facts), (&mut self.props, &self.props_on, props)] {
+            let mut on = on.borrow_mut();
+            if words.len() == n.div_ceil(64) {
+                for &w in on.iter() {
+                    words[w as usize].set(0);
+                }
+            } else {
+                words.clear();
+                words.resize(n.div_ceil(64), std::cell::Cell::new(0));
+            }
+            on.clear();
+        }
         self.clock_steady.set(false);
         self.clock_next.set(f32::INFINITY);
     }
@@ -327,9 +354,7 @@ impl Seen {
     /// changes when the clock gets to `next`.
     #[inline]
     pub fn clock_step(&self, k: usize, next: f32) {
-        if let Some(w) = self.props.get(k >> 6) {
-            w.set(w.get() | 1 << (k & 63));
-        }
+        Self::set_bit(&self.props, &self.props_on, k);
         if self.logging.get() {
             self.log.borrow_mut().push(k as u32);
         }
@@ -342,18 +367,14 @@ impl Seen {
     }
     #[inline]
     pub fn fact(&self, k: usize) {
-        if let Some(w) = self.facts.get(k >> 6) {
-            w.set(w.get() | 1 << (k & 63));
-        }
+        Self::set_bit(&self.facts, &self.facts_on, k);
         if self.logging.get() {
             self.log.borrow_mut().push(k as u32 | SEEN_FACT);
         }
     }
     #[inline]
     pub fn prop(&self, k: usize) {
-        if let Some(w) = self.props.get(k >> 6) {
-            w.set(w.get() | 1 << (k & 63));
-        }
+        Self::set_bit(&self.props, &self.props_on, k);
         if self.clock == Some(k as u32) {
             self.clock_steady.set(true);
         }
@@ -390,15 +411,40 @@ impl Seen {
     /// What is noted here, added to `into` too, and forgotten here: one
     /// stretch's reads kept apart from the next one's (see `DrawList::compose`).
     pub fn pass_to(&self, into: &Seen) {
-        for (mine, theirs) in self.facts.iter().zip(&into.facts).chain(self.props.iter().zip(&into.props)) {
-            theirs.set(theirs.get() | mine.get());
-            mine.set(0);
+        for (mine, mine_on, theirs, theirs_on) in [(&self.facts, &self.facts_on, &into.facts, &into.facts_on), (&self.props, &self.props_on, &into.props, &into.props_on)] {
+            let mut on = mine_on.borrow_mut();
+            let mut their_on = theirs_on.borrow_mut();
+            for &w in on.iter() {
+                let w = w as usize;
+                let bits = mine[w].replace(0);
+                if let Some(t) = theirs.get(w) {
+                    let was = t.get();
+                    if was == 0 && bits != 0 {
+                        their_on.push(w as u32);
+                    }
+                    t.set(was | bits);
+                }
+            }
+            on.clear();
         }
     }
     /// What `from` noted, noted here instead (and nothing else).
     pub fn take_from(&self, from: &Seen) {
-        for (mine, theirs) in self.facts.iter().zip(&from.facts).chain(self.props.iter().zip(&from.props)) {
-            mine.set(theirs.get());
+        for (mine, mine_on, theirs, theirs_on) in [(&self.facts, &self.facts_on, &from.facts, &from.facts_on), (&self.props, &self.props_on, &from.props, &from.props_on)] {
+            let mut on = mine_on.borrow_mut();
+            for &w in on.iter() {
+                mine[w as usize].set(0);
+            }
+            on.clear();
+            for &w in theirs_on.borrow().iter() {
+                if let Some(m) = mine.get(w as usize) {
+                    let bits = theirs[w as usize].get();
+                    if bits != 0 {
+                        m.set(bits);
+                        on.push(w);
+                    }
+                }
+            }
         }
     }
     /// What was read, into those lists, and nothing read again: for whoever
@@ -406,22 +452,23 @@ impl Seen {
     pub fn take(&self, facts: &mut Vec<u32>, props: &mut Vec<u32>) {
         // A word at a time, and only the words with something: a scene with
         // sixteen thousand properties has hundreds of them, nearly all empty.
-        fn drain(words: &[std::cell::Cell<u64>], out: &mut Vec<u32>) {
+        // (In order, as a walk over every word gave them.)
+        fn drain(words: &[std::cell::Cell<u64>], on: &std::cell::RefCell<Vec<u32>>, out: &mut Vec<u32>) {
             out.clear();
-            for (w, bits) in words.iter().enumerate() {
-                let mut left = bits.get();
-                if left == 0 {
-                    continue;
-                }
-                bits.set(0);
+            let mut on = on.borrow_mut();
+            on.sort_unstable();
+            for &w in on.iter() {
+                let w = w as usize;
+                let mut left = words[w].replace(0);
                 while left != 0 {
                     out.push((w * 64 + left.trailing_zeros() as usize) as u32);
                     left &= left - 1;
                 }
             }
+            on.clear();
         }
-        drain(&self.facts, facts);
-        drain(&self.props, props);
+        drain(&self.facts, &self.facts_on, facts);
+        drain(&self.props, &self.props_on, props);
     }
     /// The facts read, by their index.
     pub fn facts(&self) -> impl Iterator<Item = usize> + '_ {
@@ -3970,6 +4017,49 @@ impl Animated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Seen` keeps only the words with something (`facts_on`, `props_on`): passed on, copied,
+    /// taken and cleared, it says what a walk over every word would.
+    #[test]
+    fn what_is_seen_is_passed_on_copied_and_taken_whole() {
+        let (nf, np) = (300, 5000);
+        let mut a = Seen::default();
+        let mut b = Seen::default();
+        let mut c = Seen::default();
+        for s in [&mut a, &mut b, &mut c] {
+            s.reset(nf, np);
+        }
+        for k in [3, 64, 65, 299] {
+            a.fact(k);
+        }
+        for k in [0, 63, 64, 4999, 1234, 1234, 4000] {
+            a.prop(k);
+        }
+        b.prop(7);
+        b.fact(64);
+        c.take_from(&a);
+        a.pass_to(&b);
+        assert_eq!(a.facts().count() + a.props().count(), 0, "passed on, nothing is left");
+        let (mut f, mut p) = (Vec::new(), Vec::new());
+        b.take(&mut f, &mut p);
+        assert_eq!(f, vec![3, 64, 65, 299]);
+        assert_eq!(p, vec![0, 7, 63, 64, 1234, 4000, 4999]);
+        assert_eq!(b.facts().count() + b.props().count(), 0, "taken, nothing is left");
+        c.take(&mut f, &mut p);
+        assert_eq!((f.len(), p.len()), (4, 6), "the copy has what it was copied from");
+        // Taken and passed on again, its words noted afresh.
+        c.prop(10);
+        c.take_from(&b);
+        assert_eq!(c.props().count(), 0, "a copy of nothing is nothing");
+        c.prop(10);
+        c.reset(nf, np);
+        assert_eq!(c.props().count(), 0, "reset clears");
+        c.prop(4999);
+        c.reset(nf, np + 64);
+        c.prop(5060);
+        c.take(&mut f, &mut p);
+        assert_eq!(p, vec![5060], "made longer, only what was read after");
+    }
 
     fn animated(props: &[f32]) -> Vec<Animated> {
         props.iter().map(|&x| Animated { x, v: 0.0, target: x, spring: Spring::LIVELY }).collect()

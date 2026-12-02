@@ -185,6 +185,11 @@ pub struct DrawList {
     kept: Vec<Option<Kept>>,
     last: LastFrame,
     copy_key: Option<CopyKey>,
+    /// The texts as the last composing saw them, and, for each text, the stretches whose
+    /// instructions name it (`texts_named`): a text that changes puts only those together
+    /// again. (A reply streaming in a chat made the whole scene again at every line.)
+    copy_texts: Vec<String>,
+    text_stretches: Vec<Vec<u32>>,
     /// What the whole drawing read, while each stretch's own reads are told apart.
     reads: Seen,
     one_stretch: Seen,
@@ -773,7 +778,6 @@ struct CopyKey {
     skip: Vec<std::ops::Range<usize>>,
     order: Option<std::sync::Arc<Vec<usize>>>,
     views: Vec<[f32; 4]>,
-    texts: Vec<String>,
     window_tex: Vec<Option<WindowTex>>,
 }
 
@@ -898,6 +902,49 @@ struct OpenBody {
 
 /// What a text says right now. Without copying anything when it does not have to: a
 /// literal or a live text are borrowed; only what has to be assembled is.
+/// The texts an instruction names (`TextId`s), wherever in it: what it draws can change
+/// when one of them does. A picture drawn from a text (`image x { source: t }`) names it
+/// too, through the workshop, which knows where each image comes from.
+fn texts_named(i: &Instr, tip: &Texts, out: &mut Vec<u32>) {
+    fn content(c: &Content, out: &mut Vec<u32>) {
+        match c {
+            Content::Literal(_) | Content::Number(..) => {}
+            Content::Live(t) => out.push(t.0),
+            Content::Template(pieces) => pieces_named(pieces, out),
+            Content::Translated { versions, .. } => versions.iter().for_each(|v| content(v, out)),
+            Content::Pick(_, options) => options.iter().for_each(|o| content(o, out)),
+        }
+    }
+    fn pieces_named(pieces: &[Piece], out: &mut Vec<u32>) {
+        for p in pieces {
+            match p {
+                Piece::Live(t, _) => out.push(t.0),
+                Piece::Pick(_, ts, _) => out.extend(ts.iter().map(|t| t.0)),
+                Piece::Optional(inner) | Piece::Span(inner) => pieces_named(inner, out),
+                Piece::Literal(_) | Piece::Number(..) | Piece::TimeSpan(_) | Piece::Name(..) | Piece::Empty => {}
+            }
+        }
+    }
+    match i {
+        Instr::Text { content: c, style, .. } => {
+            content(c, out);
+            out.extend(style.family_from.map(|t| t.0));
+        }
+        Instr::Field { text, placeholder, style, .. } => {
+            out.push(text.0);
+            content(placeholder, out);
+            out.extend(style.family_from.map(|t| t.0));
+        }
+        Instr::Image { image, .. } => out.extend(tip.image_text(image.0 as usize)),
+        Instr::Terminal(t) => {
+            for c in [&t.folder, &t.env].into_iter().flatten() {
+                content(c, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn content_text<'t>(content: &'t Content, c: Ctx, texts: &'t [String]) -> std::borrow::Cow<'t, str> {
     use std::borrow::Cow;
     match content {
@@ -1401,6 +1448,25 @@ impl DrawList {
 
     pub fn forget_kept(&mut self) {
         self.copy_key = None;
+    }
+
+    /// What the workshop has delivered since the last composing: the stretches kept that asked
+    /// for one of these layouts are put together again (they showed the text before it, or none);
+    /// the rest are still what they were, and are copied. Anything else it delivered (images, a
+    /// live picture, the atlas made again) may be in any of them: none is copied.
+    pub fn forget_kept_for(&mut self, (all, layouts): (bool, std::collections::HashSet<LayoutKey>)) {
+        if all {
+            self.forget_kept();
+            return;
+        }
+        if layouts.is_empty() {
+            return;
+        }
+        for k in &mut self.kept {
+            if k.as_ref().is_some_and(|k| k.keys.iter().any(|w| matches!(w, crate::text::WorkingKey::Layout(l) if layouts.contains(l)))) {
+                *k = None;
+            }
+        }
     }
 
     /// Another scene: nothing of the one before holds, even if its
@@ -2534,9 +2600,8 @@ impl DrawList {
                 && k.skip == self.skip
                 && k.order == self.order
                 && k.views == self.views
-                && k.texts == texts
                 && k.window_tex == self.window_tex
-        });
+        }) && self.copy_texts.len() == texts.len();
         let copying = !self.no_copy && c.seen.is_some() && !self.collect_texts && same_key;
         if self.shape_memo_for != instrs_id || self.shape_memo.len() != instrs.len() {
             self.shape_memo_for = instrs_id;
@@ -2555,9 +2620,10 @@ impl DrawList {
                 skip: self.skip.clone(),
                 order: self.order.clone(),
                 views: self.views.clone(),
-                texts: texts.to_vec(),
                 window_tex: self.window_tex.clone(),
             });
+            self.copy_texts.clear();
+            self.copy_texts.extend_from_slice(texts);
         }
         // What this frame makes goes into the lists of two frames ago; the last one's are kept to copy from.
         std::mem::swap(&mut self.shapes, &mut self.last.shapes);
@@ -2693,11 +2759,40 @@ impl DrawList {
                 self.stretch_at[s.from] = k as u32;
             }
             self.kept = (0..self.stretch_list.len()).map(|_| None).collect();
+            self.text_stretches.clear();
+            let mut named = Vec::new();
+            for (k, s) in self.stretch_list.iter().enumerate() {
+                named.clear();
+                for &idx in &sequence[s.from..s.to] {
+                    texts_named(&instrs[idx], tip, &mut named);
+                }
+                named.sort_unstable();
+                named.dedup();
+                for &t in &named {
+                    let t = t as usize;
+                    if self.text_stretches.len() <= t {
+                        self.text_stretches.resize_with(t + 1, Vec::new);
+                    }
+                    self.text_stretches[t].push(k as u32);
+                }
+            }
             self.stretches_for = Some((instrs_id, self.order.clone()));
         }
         if !copying {
             for k in &mut self.kept {
                 *k = None;
+            }
+        }
+        // The texts that changed since the last composing: the stretches that name them are put
+        // together again; every other one is still what it was.
+        if same_key {
+            for (t, (was, now)) in self.copy_texts.iter_mut().zip(texts).enumerate() {
+                if was != now {
+                    was.clone_from(now);
+                    for &k in self.text_stretches.get(t).map_or(&[][..], Vec::as_slice) {
+                        self.kept[k as usize] = None;
+                    }
+                }
             }
         }
         let mut open_stretch: Option<Open> = None;

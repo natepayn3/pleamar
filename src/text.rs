@@ -1527,6 +1527,10 @@ pub struct Texts {
     /// wherever they are drawn): made cell by cell, as live sheets (`sheet_name`), by their
     /// number: what they are read from, their grid, whether pixel art, and their declared size.
     sheets: HashMap<usize, (String, (u32, u32), bool, (u32, u32))>,
+    /// What has arrived since the drawing last asked (`take_arrived`): the layouts, by their key,
+    /// or `true` when it was something every stretch kept may have shown (images, a live
+    /// picture, the atlas made again).
+    arrived: (bool, HashSet<LayoutKey>),
 }
 
 /// An image declared `0, 0` that is only drawn with `fit: cover` or `fit: contain` (#161): it is not
@@ -1688,7 +1692,7 @@ impl Texts {
     }
 
     fn new(to_workshop: Sender<Job>) -> Self {
-        Texts { to_workshop, layouts: HashMap::new(), requested: HashSet::new(), last: HashMap::new(), images: Vec::new(), animations: Vec::new(), sources: Vec::new(), live: HashMap::new(), live_requested: HashSet::new(), live_version: HashMap::new(), last_live: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), used: 1, mask_used: 1, pending_fit: Vec::new(), pending_pictures: Vec::new(), dropped_pictures: Vec::new(), pictures: HashSet::new(), unseen: HashMap::new(), generation: 0, scale: 1.0, working: WorkingSet::default(), recording: None, exhausted: false, rebuilding: false, too_large: None, height: ATLAS_SIZE, most: ATLAS_SIZE, boxed: HashMap::new(), sheets: HashMap::new() }
+        Texts { to_workshop, layouts: HashMap::new(), requested: HashSet::new(), last: HashMap::new(), images: Vec::new(), animations: Vec::new(), sources: Vec::new(), live: HashMap::new(), live_requested: HashSet::new(), live_version: HashMap::new(), last_live: HashMap::new(), pending_upload: Vec::new(), pending_masks: Vec::new(), used: 1, mask_used: 1, pending_fit: Vec::new(), pending_pictures: Vec::new(), dropped_pictures: Vec::new(), pictures: HashSet::new(), unseen: HashMap::new(), generation: 0, scale: 1.0, working: WorkingSet::default(), recording: None, exhausted: false, rebuilding: false, too_large: None, height: ATLAS_SIZE, most: ATLAS_SIZE, boxed: HashMap::new(), sheets: HashMap::new(), arrived: (false, HashSet::new()) }
     }
 
     pub fn scale(&self) -> f32 {
@@ -1869,6 +1873,12 @@ impl Texts {
         self.pending_fit.extend(p.pending_fit);
         self.pictures.extend(p.pending_pictures.iter().map(|(page, ..)| *page));
         self.pending_pictures.extend(p.pending_pictures);
+        match &p.delivery {
+            Delivery::Layout { key, .. } => {
+                self.arrived.1.insert(key.clone());
+            }
+            _ => self.arrived.0 = true,
+        }
         match p.delivery {
             Delivery::Layout { key, layout, .. } => {
                 self.requested.remove(&key);
@@ -1923,6 +1933,13 @@ impl Texts {
             self.pictures.remove(&page);
             self.dropped_pictures.push(page);
         }
+    }
+
+    /// What has arrived from the workshop since the last time this was asked: whether it may
+    /// change any stretch of the drawing kept (images, a live picture, the atlas made again),
+    /// and the layouts that arrived, which change only the stretches that asked for them.
+    pub fn take_arrived(&mut self) -> (bool, HashSet<LayoutKey>) {
+        std::mem::take(&mut self.arrived)
     }
 
     /// From now on, what is noted in the working set is also kept apart.
@@ -2014,6 +2031,14 @@ impl Texts {
         let t = clock - lap * total;
         let i = a.ends.iter().position(|e| t < *e).unwrap_or(a.ends.len() - 1);
         (Some(a.frames[i]), Some(lap * total + a.ends[i]))
+    }
+
+    /// The text image number `k` of the scene is drawn from (`source:` a text), if it is.
+    pub fn image_text(&self, k: usize) -> Option<u32> {
+        match self.sources.get(k) {
+            Some((ImageSource::Live(t), _)) => Some(t.0),
+            _ => None,
+        }
     }
 
     /// Image number `k` of the scene. If it comes from a live text, the one that
