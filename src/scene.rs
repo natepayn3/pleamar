@@ -1011,6 +1011,52 @@ pub fn pick_index(v: f32, n: usize) -> usize {
 }
 
 impl Expr {
+    /// The same expression with some properties read in place of others (`to` says which
+    /// one stands for each, or `None` to keep it): `None` when none of them is read, so
+    /// nothing is made again. What a monitor's copy uses to read a scene's `let` with the
+    /// properties it follows on its own (#182).
+    pub fn with_props(&self, to: &dyn Fn(PropId) -> Option<PropId>) -> Option<Expr> {
+        use Expr::*;
+        let kid = |k: &Kid| k.get().with_props(to).map(Kid::new);
+        let one = |a: &Kid, f: &dyn Fn(Kid) -> Expr| kid(a).map(f);
+        let two = |a: &Kid, b: &Kid, f: &dyn Fn(Kid, Kid) -> Expr| {
+            let (x, y) = (kid(a), kid(b));
+            (x.is_some() || y.is_some()).then(|| f(x.unwrap_or_else(|| a.clone()), y.unwrap_or_else(|| b.clone())))
+        };
+        match self {
+            K(_) | H(_) | Letter(_) | Payload => None,
+            P(p) => to(*p).map(P),
+            Vel(p) => to(*p).map(Vel),
+            Add(a, b) => two(a, b, &Add),
+            Sub(a, b) => two(a, b, &Sub),
+            Mul(a, b) => two(a, b, &Mul),
+            Div(a, b) => two(a, b, &Div),
+            Min(a, b) => two(a, b, &Min),
+            Max(a, b) => two(a, b, &Max),
+            Gt(a, b) => two(a, b, &Gt),
+            And(a, b) => two(a, b, &And),
+            Or(a, b) => two(a, b, &Or),
+            Bin(f, a, b) => two(a, b, &|x, y| Bin(*f, x, y)),
+            Abs(a) => one(a, &Abs),
+            Floor(a) => one(a, &Floor),
+            Sin(a) => one(a, &Sin),
+            Cos(a) => one(a, &Cos),
+            Ceil(a) => one(a, &Ceil),
+            Not(a) => one(a, &Not),
+            Un(f, a) => one(a, &|x| Un(*f, x)),
+            Smoothstep(x, y, a) => one(a, &|k| Smoothstep(*x, *y, k)),
+            Mix(a, b, t) => {
+                let (x, y, z) = (kid(a), kid(b), kid(t));
+                (x.is_some() || y.is_some() || z.is_some()).then(|| Mix(x.unwrap_or_else(|| a.clone()), y.unwrap_or_else(|| b.clone()), z.unwrap_or_else(|| t.clone())))
+            }
+            Pick(i, o) => {
+                let i2 = kid(i);
+                let o2: Vec<Option<Expr>> = o.iter().map(|e| e.with_props(to)).collect();
+                (i2.is_some() || o2.iter().any(Option::is_some)).then(|| Pick(i2.unwrap_or_else(|| i.clone()), o2.into_iter().zip(o).map(|(n, e)| n.unwrap_or_else(|| e.clone())).collect()))
+            }
+        }
+    }
+
     /// Whether two expressions are written the same, as their `{:?}` would say: the same
     /// tree, the same ids, each number by its bits (and every NaN alike). What the compiler
     /// keys a big `let` it computes once by (`computed_once`), instead of printing it.

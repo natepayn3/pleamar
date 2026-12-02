@@ -712,7 +712,7 @@ mod tests {
 
     /// The scene's bound properties, computed in their order with these facts and `t` at a half.
     fn settled(scene: &Scene, facts: &[f32]) -> Vec<Animated> {
-        let mut props: Vec<Animated> = scene.props.iter().map(|(name, x, _)| Animated::at(if *name == "t" { 0.5 } else { *x }, Spring::LIVELY)).collect();
+        let mut props: Vec<Animated> = scene.props.iter().map(|(name, x, _)| Animated::at(if *name == "t" || *name == "t#screen1" { 0.5 } else { *x }, Spring::LIVELY)).collect();
         for b in &scene.behaviors {
             if let Behavior::Bind { prop, to } = b {
                 let v = to.eval(Ctx { props: &props, facts, seen: None });
@@ -1407,6 +1407,47 @@ scene W {
         unique.sort_by_key(|p| p.0);
         unique.dedup();
         assert_eq!(unique.len(), 4, "each copy measures its own: {widths:?}");
+    }
+
+    #[test]
+    fn a_let_reads_what_its_copy_follows_on_its_own() {
+        // pleamar#182: on the second monitor, a `let` read the first copy's `p.1` (never
+        // followed: 0) and not the copy's own, which the same expression written in the zone reads.
+        let (scene, _) = super::read_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/let-follow-per-copy.plm")).unwrap();
+        let mut facts: Vec<f32> = scene.facts.iter().map(|(_, v)| *v).collect();
+        let fact = |name: &str| scene.facts.iter().position(|(n, _)| *n == name).unwrap_or_else(|| panic!("no fact {name}"));
+        for (k, (w, h)) in [(2560.0, 1440.0), (1280.0, 800.0)].into_iter().enumerate() {
+            facts[fact(&format!("screen.{k}.index"))] = k as f32;
+            facts[fact(&format!("screen.{k}.width"))] = w;
+            facts[fact(&format!("screen.{k}.height"))] = h;
+        }
+        // Every `follow` and every `let` computed once, at once and as many times as it takes to settle.
+        let mut props: Vec<Animated> = scene.props.iter().map(|(_, x, _)| Animated::at(*x, Spring::LIVELY)).collect();
+        for _ in 0..4 {
+            for b in &scene.behaviors {
+                if let Behavior::Bind { prop, to } | Behavior::Follow { prop, to } = b {
+                    let v = to.eval(Ctx { props: &props, facts: &facts, seen: None });
+                    props[prop.0 as usize].x = v;
+                }
+            }
+        }
+        let c = Ctx { props: &props, facts: &facts, seen: None };
+        let x = |id: &str| match &scene.zones.iter().find(|z| z.id == id).unwrap_or_else(|| panic!("no zone {id}")).shape {
+            Shape::Rect { center, .. } => center.0.eval(c),
+            _ => panic!("the zone is a box"),
+        };
+        for copy in 0..2 {
+            let mark = format!("#screen{copy}");
+            let direct = x(&format!("direct{mark}"));
+            assert!((direct - 100.0).abs() < 1e-3, "copy {copy}: the zone written with it is at {direct}");
+            for z in ["through_let", "through_big", "through_inner"] {
+                assert_eq!(x(&format!("{z}{mark}")), direct, "copy {copy}: {z} stands where `direct` does");
+            }
+        }
+        // `big` is computed once, in a property: the second copy computes its own.
+        assert!(scene.props.iter().any(|(n, _, _)| n.starts_with("·big") && n.ends_with("#screen1")), "the second copy's own `big`: {:?}", scene.props.iter().map(|p| p.0).collect::<Vec<_>>());
+        // `p.1` is the second copy's: there it is followed (100); the first copy never follows it.
+        assert_eq!((x("through_plain#screen0"), x("through_plain#screen1")), (0.0, 100.0));
     }
 
     #[test]

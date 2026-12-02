@@ -434,7 +434,7 @@ impl<'a> Compiler<'a> {
             untranslated: _, props: _, facts: _, signals: _, texts: _, images: _, figures: _, shaders: _, models: _, measurements: _, gestures: _, zones: _,
             lets: _, let_lines: _, scene_let_lines: _, twice_noted: _, loose_lets: _, groups: _, colors: _, springs: _, candidates: _, zparents, next_zparent: _,
             zblock, rules: _, errors: _, declared: _, noting: _, scratch: _, resolved_name: _, symbols, used: _, current_class, scopes, components: _, copies: _,
-            let_props: _, copy_props: _, later_copy, twins: _, effects_depth, in_slot, last_size, imposed_measure, pending_keyboard: _, prop_sites: _, under,
+            let_props: _, copy_props: _, later_copy, twins: _, bound: _, bound_twins: _, effects_depth, in_slot, last_size, imposed_measure, pending_keyboard: _, prop_sites: _, under,
             image_sites: _, arrays: _, elements: _, hoisted: _, in_hoisted, hoisting, top: _, rows: _, inner_cut: _, fold_scope, turns: _, folds: _, page_defs: _,
             page_of_file: _, page_names: _, page_parts: _, page_reach: _, open_pages: _, stamps: _,
         } = self;

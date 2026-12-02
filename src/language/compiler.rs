@@ -698,6 +698,15 @@ struct Compiler<'a> {
     /// (`sh.h.0#screen1`). From the `follow` on, what that copy reads and its
     /// rules set is this one, and the first copy's is the property itself.
     twins: JMap<String, PropId, 18>,
+    /// The `let`s computed once (`computed_once`) before the copies are drawn —the scene's, read
+    /// once with its own properties—, in the order they were made: the property, the properties
+    /// it reads and what it computes. A monitor's copy that follows one of those properties on its
+    /// own (`twins`) gets its own of each that reads it (#182). (What a copy reads while it is
+    /// drawn is already its own.)
+    bound: Vec<(PropId, Vec<u32>, Expr)>,
+    /// Where each of those copies' own is computed among the behaviours, to be made again when
+    /// the copy follows another of what it reads.
+    bound_twins: std::collections::HashMap<u32, usize>,
     /// How many groups with effects are open around what is being read.
     effects_depth: usize,
     /// Inside a `row` or a `column`, a child does not say where it goes: it goes to its slot.
@@ -817,7 +826,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
             other => unreachable!("'{other}' is in the vocabulary, but it has no stiffness or damping"),
         })).collect(),
         under: Vec::new(), candidates: Vec::new(), zparents: vec![0], next_zparent: 1, zblock: None, rules: Vec::new(), errors: Vec::new(), declared: Vec::new(), symbols, noting: Default::default(), scratch: Default::default(), resolved_name: Default::default(), used: Default::default(), current_class: String::new(),
-        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: Default::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: Default::default(), boundary_of: Default::default(), permissions_of: Default::default(), pass: 0, next_origin: 0.0, values: Default::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: Default::default(), copies: 0, let_props: Default::default(), copy_props: Default::default(), later_copy: false, twins: Default::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: Default::default(), arrays: Default::default(), elements: Default::default(), hoisted: Default::default(), in_hoisted: 0, hoisting: None, top: &[], rows: Default::default(), inner_cut: Vec::new(), fold_scope: None, turns: Default::default(), folds: Default::default(), image_sites: Default::default(), type_index: Default::default(),
+        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: Default::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: Default::default(), boundary_of: Default::default(), permissions_of: Default::default(), pass: 0, next_origin: 0.0, values: Default::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: Default::default(), copies: 0, let_props: Default::default(), copy_props: Default::default(), later_copy: false, twins: Default::default(), bound: Vec::new(), bound_twins: Default::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: Default::default(), arrays: Default::default(), elements: Default::default(), hoisted: Default::default(), in_hoisted: 0, hoisting: None, top: &[], rows: Default::default(), inner_cut: Vec::new(), fold_scope: None, turns: Default::default(), folds: Default::default(), image_sites: Default::default(), type_index: Default::default(),
         page_defs: Vec::new(), page_of_file: Vec::new(), page_names: Default::default(), page_parts: Default::default(), page_reach: Default::default(), open_pages: Vec::new(), stamps: Default::default(),
     };
     // Two facts that always exist: what the surface really measures. The
@@ -2269,7 +2278,52 @@ impl<'a> Compiler<'a> {
         }
         let t = self.e.prop_with(interned(&own), initial, spring);
         self.twins.insert(own, t);
+        self.twin_bound(&mark);
         t
+    }
+
+    /// Whether the scene has a surface copied per monitor (`screens: each`).
+    fn surfaces_copied(&self) -> bool {
+        self.e.surfaces.iter().any(|s| matches!(s.screens, Screens::Number(_)))
+    }
+
+    /// The copy's own of a property, if the copy marked `mark` has one (`twins`).
+    fn twin_in(&self, p: PropId, mark: &str) -> Option<PropId> {
+        let name = self.e.props.get(p.0 as usize)?.0;
+        let mut m = self.scratch.borrow_mut();
+        m.clear();
+        m.push_str(name);
+        m.push_str(mark);
+        self.twins.get(m.as_str()).copied()
+    }
+
+    /// The copy marked `mark` has just got its own of a property: each `let` computed once
+    /// that reads it (or reads one that does) gets the copy's own too, computed from the copy's
+    /// (#182). A `let` is read once, before the copies are drawn, so it read the scene's: on the
+    /// second monitor `let x = pick(screen.index, p.0, p.1)` was the first copy's `p.1`.
+    fn twin_bound(&mut self, mark: &str) {
+        for k in 0..self.bound.len() {
+            let (p, reads) = (self.bound[k].0, &self.bound[k].1);
+            if !reads.iter().any(|r| self.twin_in(PropId(*r), mark).is_some()) {
+                continue;
+            }
+            let Some(to) = self.bound[k].2.with_props(&|x| self.twin_in(x, mark)) else { continue };
+            match self.twin_in(p, mark) {
+                // Made before, for what the copy followed then: made again with what it follows now.
+                Some(t) => {
+                    if let Some(Behavior::Bind { to: old, .. }) = self.bound_twins.get(&t.0).and_then(|i| self.e.behaviors.get_mut(*i)) {
+                        *old = to;
+                    }
+                }
+                None => {
+                    let own = format!("{}{mark}", self.e.props[p.0 as usize].0);
+                    let t = self.e.prop_with(interned(&own), 0.0, Spring::LIVELY);
+                    self.twins.insert(own, t);
+                    self.bound_twins.insert(t.0, self.e.behaviors.len());
+                    self.e.behaviors.push(Behavior::Bind { prop: t, to });
+                }
+            }
+        }
     }
 
     fn fact(&self, c: &mut Cur) -> R<FactId> {
@@ -2659,6 +2713,16 @@ impl<'a> Compiler<'a> {
         if let Some(e) = self.lets.get(n) {
             if !self.page_names.is_empty() {
                 self.reach_let(n);
+            }
+            // A `let` was read before the copies, with the scene's properties: in a copy that
+            // follows some of them on its own, it reads the copy's, as what is written there
+            // does (#182).
+            if !self.twins.is_empty() {
+                if let Some(mark) = self.screen_mark() {
+                    if let Some(own) = e.with_props(&|x| self.twin_in(x, &mark)) {
+                        return Ok(own);
+                    }
+                }
             }
             Ok(e.clone())
         } else if let Some(p) = self.props.get(n) {
@@ -6795,6 +6859,11 @@ impl<'a> Compiler<'a> {
         }
         self.copies += 1;
         let p = self.e.prop_with(interned(&self.counted(&format!("·{name}"))), 0.0, Spring::LIVELY);
+        if self.pass < 2 && self.surfaces_copied() {
+            let mut reads = (Vec::new(), Vec::new());
+            e.inputs(&mut reads.0, &mut reads.1);
+            self.bound.push((p, reads.0, e.clone()));
+        }
         self.e.behaviors.push(Behavior::Bind { prop: p, to: e });
         if !self.later_copy {
             let e = match self.e.behaviors.last() {

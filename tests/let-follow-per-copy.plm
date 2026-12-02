@@ -1,0 +1,23 @@
+// expect: ok
+language 0.1
+// pleamar#182: a `let` that reads a property each monitor's copy follows on its own is
+// that copy's, as the same expression written where it is drawn: on the second monitor
+// `via_let`, `big` and `inner` stand at 100, as `direct` does, not at the first copy's 0;
+// and `plain` (`p.1`, the second copy's) at 100 there too.
+scene LetFollowPerCopy {
+    surface { screens: each max 2; anchor: top_left; margin: 0 }
+    prop p.0 = 0 ~calm
+    prop p.1 = 0 ~calm
+    follow p.$screen = 100
+    let via_let = pick(screen.index, p.0, p.1)
+    let plain = p.1
+    let big = mix(pick(screen.index, p.0, p.1), screen.width - pick(screen.index, p.0, p.1), 0) + 0 * screen.height + 0 * screen.width * (screen.index + 1)
+    group {
+        let inner = pick(screen.index, p.0, p.1)
+        zone box direct { at: pick(screen.index, p.0, p.1), 10; size: 2, 2; label: "direct" }
+        zone box through_let { at: via_let, 25; size: 2, 2; label: "via let" }
+        zone box through_plain { at: plain, 40; size: 2, 2; label: "plain" }
+        zone box through_big { at: big, 55; size: 2, 2; label: "big" }
+        zone box through_inner { at: inner, 70; size: 2, 2; label: "inner" }
+    }
+}
