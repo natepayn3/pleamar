@@ -103,6 +103,17 @@ declare stream: {
 	info: (name: string) -> { [string]: any }?,
 }
 
+declare microphone: {
+	devices: () -> { { id: string, name: string, default: boolean } },
+	open: (how: { device: (string | number)?, rate: number?, channels: number? }?) -> (),
+	record: (file: string) -> string,
+	stop: () -> (string?, number?),
+	pipe: (id: number, how: { wav: boolean? }?) -> (),
+	unpipe: () -> number?,
+	close: () -> (string?, number?),
+	info: () -> { [string]: any }?,
+}
+
 declare sound: {
 	play: (file: string, how: PleamarHow?) -> number,
 	tone: (tone: PleamarTone) -> number,

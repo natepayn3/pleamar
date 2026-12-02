@@ -38,6 +38,7 @@ pub enum SysValue {
 ///  · `apps`       → `{ { name, exec, icon, …, terminal, actions }, … }`, once (see `desktop`)
 ///  · `audio`      → `{ volume = 0.54, muted = false }`
 ///  · `audio.level` → `{ level = 0.31 }`: how loud what plays is, up to 30 times a second (see `pulse`)
+///  · `microphone` → `{ on, level, recording, piping, device }`: whether this program listens (see `crate::microphone`)
 ///  · `battery`    → `{ present, percent, charging }`
 ///  · `network`    → `{ online, kind = "wired" | "wifi" | "none", name, strength, wifi, networks }` (see `networkmanager`)
 ///  · `bluetooth`  → `{ present, powered, discovering, devices, pairing, pairing_id, … }` (see `bluez`)
@@ -97,6 +98,10 @@ fn start_service(from: &str, name: &str, notify: Box<dyn Fn(SysValue) + Send>) -
     // The time, without calling anyone.
     if name == "clock" || name == "clock.seconds" {
         return clock::service(name, notify);
+    }
+    // Whether anything in this program listens to the microphone, for an indicator.
+    if name == "microphone" {
+        return crate::microphone::service(notify);
     }
     // `files:settings.json`: notifies when that file changes, also if someone else touches it.
     if let Some(which) = name.strip_prefix("files:") {
@@ -1879,7 +1884,7 @@ pub struct ThumbnailFrame {
 pub fn thumbnail_frame(_: &str) -> Option<std::sync::Arc<ThumbnailFrame>> {
     None
 }
-mod files;
+pub(crate) mod files;
 
 /// JSON to what the logic sees, and back: `json.decode` and `json.encode`.
 pub fn json_decode(text: &str) -> Result<SysValue, String> {
@@ -1907,7 +1912,7 @@ mod iwd;
 #[cfg(target_os = "linux")]
 mod bluez;
 #[cfg(target_os = "linux")]
-mod pulse;
+pub(crate) mod pulse;
 #[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]

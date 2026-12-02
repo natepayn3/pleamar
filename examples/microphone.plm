@@ -1,0 +1,42 @@
+// The microphone: a button that records a note, a meter, and an indicator that
+// says the microphone is on —read from the `microphone` service, so it does not
+// depend on the logic remembering to tell it—. See docs/10-luau-logic.md,
+// *The microphone*. The samples never pass through the logic: they go to the
+// WAV, and the logic hears only how it goes.
+//
+//     pleamar --scene examples/microphone.plm
+//
+// The note is saved in this scene's own folder (~/.local/share/pleamar/microphone/).
+language 0.15
+
+scene Microphone {
+    surface { size: 360, 150; kind: window; title: "Microphone" }
+    permissions { services: "microphone" }
+
+    // Whether this program listens, and how loud, without a line of logic.
+    service microphone { on: bool; level: number }
+
+    fact recording = false
+    text said = "press to record a note"
+    event toggle
+
+    box { from: 0, 0; size: 360, 150; color: #14161c }
+
+    // The indicator: red while anything here listens.
+    ellipse { at: 24, 24; radius: 6; color: if(microphone.on, #e5484d, #3a3f4b) }
+    text "listening" { at: 38, 24; anchor: left center; size: 12; color: #c9d1e0; opacity: if(microphone.on, 1, 0) }
+    text "off" { at: 38, 24; anchor: left center; size: 12; color: #c9d1e0; opacity: if(microphone.on, 0, 1) }
+
+    // The meter.
+    box { from: 20, 50; size: 320, 10; corner: 5; color: #262a33 }
+    box { from: 20, 50; size: 320 * microphone.level, 10; corner: 5; color: #4cc38a }
+
+    group {
+        zone box rec { from: 20, 80; size: 120, 40; corner: 20; cursor: pointer }
+        box { from: 20, 80; size: 120, 40; corner: 20; color: if(recording, #e5484d, #2f3542) }
+        text "stop" { at: 80, 100; anchor: center; size: 14; color: #ffffff; opacity: if(recording, 1, 0) }
+        text "record" { at: 80, 100; anchor: center; size: 14; color: #ffffff; opacity: if(recording, 0, 1) }
+        on press rec { emit toggle }
+    }
+    text "{said}" { at: 156, 100; anchor: left center; size: 11; color: #c9d1e0; width: 190; lines: 2 }
+}

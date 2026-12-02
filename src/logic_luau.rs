@@ -103,6 +103,8 @@ struct Shared {
     sounds: Vec<u32>,
     /// The live picture sources it opened (`stream.open`), closed when it is reloaded.
     streams: Vec<String>,
+    /// The microphone it opened (`microphone.open`), closed when it is reloaded.
+    microphone: Option<Arc<crate::microphone::Capture>>,
     /// The keys held down now, by their plain names: `held("Left")`.
     held: std::collections::HashSet<String>,
     /// Where the mouse is on the scene, if it is over it, and which of its
@@ -900,6 +902,10 @@ impl LuauScript {
         }
         // And the live pictures it fed: their readers end, their feeders are cut.
         crate::stream::close_all(&std::mem::take(&mut c.streams));
+        // And the microphone it listened to: a recording going is saved.
+        if let Some(m) = c.microphone.take() {
+            m.close();
+        }
         c.handlers.clear();
         c.timers.clear();
         c.processes.clear();
@@ -1354,8 +1360,8 @@ impl LuauScript {
             let theirs = what.split_once(':').map_or(what.as_str(), |(_, n)| n);
             // A scene brought in hears the keyboard and the rest as it would alone: they are nobody's.
             let input = brought && matches!(what.as_str(), "key" | "key_down" | "key_up" | "focus" | "blur" | "link" | "copy" | "demo");
-            // A live source's news (`stream:NAME`) is heard by the name it was opened with.
-            let source = what.starts_with("stream:");
+            // A live source's news (`stream:NAME`) is heard by the name it was opened with; the microphone's, as `microphone`.
+            let source = what.starts_with("stream:") || what == "microphone";
             let what = if input || source || neighbor_of(&c, theirs).is_some() || library_of(&c, theirs) { what.clone() } else { qualified_listener(&pre, &what) };
             c.handlers.entry(what).or_default().push(f);
             // Listening to every frame is what keeps them coming: the render
@@ -1481,6 +1487,111 @@ impl LuauScript {
             Ok(())
         })?)?;
         g.set("sound", sound)?;
+
+        // The microphone, with `services: "microphone"`. One open per logic; its samples never
+        // come here —they go to a file, to a program, into a level—, how it goes does:
+        //     microphone.devices()  →  { { id, name, default }, … }
+        //     microphone.open({ device = id, rate = 16000, channels = 1 })
+        //     microphone.record("notes/talk.wav")  →  its full path   ·   microphone.stop()  →  path, seconds
+        //     microphone.pipe(id, { wav = false })   -- to a program started with spawn(…, { stdin = "open" })
+        //     microphone.unpipe()   microphone.close()   microphone.info()
+        //     on("microphone", function(e) … e.state, e.level, e.recording, e.piping, e.saved, e.error … end)
+        let microphone = lua.create_table()?;
+        let c = self.c.clone();
+        microphone.set("devices", lua.create_function(move |lua, ()| {
+            check_service_permission(&c, "microphone", false)?;
+            let list = crate::microphone::devices().map_err(|e| mlua::Error::runtime(format!("microphone.devices(): {e}")))?;
+            let list = list.into_iter().map(|d| SysValue::Map(vec![("id".into(), SysValue::Text(d.id)), ("name".into(), SysValue::Text(d.name)), ("default".into(), SysValue::Bool(d.default))])).collect();
+            value_to_lua(lua, &SysValue::List(list))
+        })?)?;
+        let (c, to_logic, listener) = (self.c.clone(), self.to_logic.clone(), self.owner());
+        microphone.set("open", lua.create_function(move |_, how: Option<Table>| {
+            check_service_permission(&c, "microphone", false)?;
+            let err = |m: String| mlua::Error::runtime(format!("microphone.open: {m}"));
+            let device = match how.as_ref().map(|t| t.get::<Value>("device")).transpose()? {
+                None | Some(Value::Nil) => None,
+                Some(Value::String(s)) => Some(s.to_string_lossy()),
+                Some(Value::Integer(n)) => Some(n.to_string()),
+                Some(Value::Number(n)) => Some((n as i64).to_string()),
+                Some(_) => return Err(err("device is the `id` microphone.devices() gives".into())),
+            };
+            let n = |k: &str, or: f64| how.as_ref().map_or(Ok(or), |t| t.get::<Option<f64>>(k).map(|v| v.unwrap_or(or)));
+            let options = crate::microphone::Options { device, rate: n("rate", 16000.0)? as u32, channels: n("channels", 1.0)? as u16 };
+            // One at a time: opening again closes the one before (saving its recording).
+            let before = c.lock().unwrap().microphone.take();
+            if let Some(m) = before {
+                m.close();
+            }
+            let tell = Mutex::new(to_logic.clone());
+            let t0 = Instant::now();
+            let opened = crate::microphone::open(&listener, options, Box::new(move |v| {
+                let _ = tell.lock().unwrap().send(Event::Data("microphone".into(), v));
+            }));
+            // However long the system takes to open it does not count against the handler's patience.
+            let mut c = c.lock().unwrap();
+            if let Some(l) = &mut c.deadline {
+                *l += t0.elapsed();
+            }
+            c.microphone = Some(opened.map_err(err)?);
+            Ok(())
+        })?)?;
+        fn opened(c: &Mutex<Shared>, what: &str) -> mlua::Result<Arc<crate::microphone::Capture>> {
+            check_service_permission(c, "microphone", false)?;
+            c.lock().unwrap().microphone.clone().filter(|m| m.is_open()).ok_or_else(|| mlua::Error::runtime(format!("microphone.{what}: the microphone is not open: microphone.open() first")))
+        }
+        let saved = |s: Option<(std::path::PathBuf, f64)>| s.map_or((None, None), |(p, secs)| (Some(p.to_string_lossy().into_owned()), Some(secs)));
+        let (c, owner) = (self.c.clone(), self.owner());
+        microphone.set("record", lua.create_function(move |_, name: String| {
+            let m = opened(&c, "record")?;
+            if !name.to_ascii_lowercase().ends_with(".wav") {
+                return Err(mlua::Error::runtime(format!("microphone.record(\"{name}\"): a recording is a WAV, named .wav")));
+            }
+            let path = crate::platform::files::path_in(&owner, &name).map_err(|e| mlua::Error::runtime(format!("microphone.record: {e}")))?;
+            m.record(&path).map_err(|e| mlua::Error::runtime(format!("microphone.record: {e}")))?;
+            Ok(path.to_string_lossy().into_owned())
+        })?)?;
+        let c = self.c.clone();
+        microphone.set("stop", lua.create_function(move |_, ()| {
+            let m = c.lock().unwrap().microphone.clone();
+            Ok(saved(m.map(|m| m.stop_recording()).transpose().map_err(|e| mlua::Error::runtime(format!("microphone.stop: {e}")))?.flatten()))
+        })?)?;
+        let c = self.c.clone();
+        microphone.set("pipe", lua.create_function(move |_, (id, how): (u32, Option<Table>)| {
+            let m = opened(&c, "pipe")?;
+            let wav = how.map(|t| t.get::<Option<bool>>("wav")).transpose()?.flatten().unwrap_or(false);
+            let (queue, waiting) = {
+                let c = c.lock().unwrap();
+                let w = c.inputs.get(&id).ok_or_else(|| mlua::Error::runtime(format!("microphone.pipe({id}): that is not a program still running that was started with spawn(…, {{ stdin = \"open\" }})")))?;
+                (w.queue.clone(), w.waiting.clone())
+            };
+            // A WAV of no known length first, for a program that reads one (`ffmpeg -i -`).
+            if wav {
+                let _ = queue.send(crate::microphone::wav_header(m.rate, m.channels, u32::MAX).to_vec());
+            }
+            m.pipe(id, Box::new(move |bytes: Vec<u8>| {
+                use crate::microphone::Piped;
+                // A program that does not read fast enough loses pieces, never holds the microphone up.
+                if waiting.load(Ordering::Relaxed) + bytes.len() > MOST_WAITING {
+                    return Piped::Dropped;
+                }
+                waiting.fetch_add(bytes.len(), Ordering::Relaxed);
+                if queue.send(bytes).is_ok() { Piped::Sent } else { Piped::Gone }
+            }));
+            Ok(())
+        })?)?;
+        let c = self.c.clone();
+        microphone.set("unpipe", lua.create_function(move |_, ()| Ok(c.lock().unwrap().microphone.as_ref().and_then(|m| m.unpipe())))?)?;
+        let c = self.c.clone();
+        microphone.set("close", lua.create_function(move |_, ()| {
+            let m = c.lock().unwrap().microphone.take();
+            Ok(saved(m.and_then(|m| m.close())))
+        })?)?;
+        let c = self.c.clone();
+        microphone.set("info", lua.create_function(move |lua, ()| match c.lock().unwrap().microphone.clone() {
+            Some(m) => value_to_lua(lua, &m.info()),
+            None => Ok(Value::Nil),
+        })?)?;
+        g.set("microphone", microphone)?;
 
         // Live pictures (`image … = from t` with the text `stream:NAME`), with `services: "stream"`:
         // frames from a program's output, a local socket or a file of frames, painted as they come
@@ -1838,6 +1949,10 @@ impl LuauScript {
         g.set("write", lua.create_function(move |_, (id, text): (u32, Option<mlua::LuaString>)| {
             let mut c = c.lock().unwrap();
             let Some(text) = text else {
+                // The microphone piping to it lets go too, or its input would stay open.
+                if let Some(m) = c.microphone.as_ref().filter(|m| m.piped_to() == Some(id)) {
+                    m.unpipe();
+                }
                 return Ok(c.inputs.remove(&id).is_some());
             };
             let Some(writer) = c.inputs.get(&id) else { return Ok(false) };
@@ -2389,7 +2504,7 @@ impl Script for LuauScript {
                 }
                 let Some(lua) = &self.lua else { return };
                 // A live source's news goes to its `on("stream:NAME", …)`.
-                let listeners = if name.starts_with("stream:") {
+                let listeners = if name.starts_with("stream:") || name == "microphone" {
                     self.c.lock().unwrap().handlers.get(&name).cloned().unwrap_or_default()
                 } else {
                     self.c.lock().unwrap().watchers.get(&name).cloned().unwrap_or_default()

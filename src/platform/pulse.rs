@@ -379,6 +379,84 @@ pub fn level_service(dispatch: Box<dyn Fn(SysValue) + Send>) -> bool {
         .is_ok()
 }
 
+/// The inputs there are, for `microphone.devices()`: `(name, description, default)`. The
+/// monitors of the outputs are not inputs, and are not listed (they can be opened by name).
+pub fn sources() -> R<Vec<(String, String, bool)>> {
+    let mut p = Pulse::connect("pleamar")?;
+    let (server, _, sources) = p.state()?;
+    Ok(sources
+        .iter()
+        .filter(|s| s.monitor_of_sink_index.is_none())
+        .map(|s| (s.name.to_string_lossy().into_owned(), name_of(&s.description, &s.name), Some(&s.name) == server.default_source_name.as_ref()))
+        .collect())
+}
+
+/// The microphone's samples (`crate::microphone`): a record stream from `device` —an input's
+/// name or number, or the default input when none, followed if the default changes—, as
+/// 16-bit samples at `rate` and `channels` (the server converts), handed to `feed` about every
+/// 20 ms until `stop`. `ready` is told once, with the input's description or why it cannot
+/// be opened. A device named is not swapped for another if it goes: that ends it, as an error.
+pub fn record(device: Option<&str>, rate: u32, channels: u16, stop: &std::sync::atomic::AtomicBool, ready: &mut dyn FnMut(R<String>), feed: &mut dyn FnMut(&[u8])) -> R<()> {
+    let mut p = Pulse::connect("pleamar microphone")?;
+    p.sock.get_ref().set_read_timeout(Some(std::time::Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    let (server, _, sources) = p.state()?;
+    let source = match device {
+        Some(d) => sources.iter().find(|s| s.name.to_str() == Ok(d) || d.parse::<u32>() == Ok(s.index)),
+        None => sources.iter().find(|s| Some(&s.name) == server.default_source_name.as_ref()),
+    };
+    let Some(source) = source else {
+        let inputs: Vec<String> = sources.iter().filter(|s| s.monitor_of_sink_index.is_none()).map(|s| s.name.to_string_lossy().into_owned()).collect();
+        return Err(match device {
+            Some(d) => format!("there is no input \"{d}\" (there are: {})", if inputs.is_empty() { "none".into() } else { inputs.join(", ") }),
+            None => "there is no microphone".into(),
+        });
+    };
+    let described = name_of(&source.description, &source.name);
+    let mut props = Props::new();
+    props.set(Prop::MediaName, CString::new("microphone").unwrap_or_default());
+    // What a meter or a voice wants: about 20 ms a packet.
+    let fragment = (rate * channels as u32 * 2 / 50).max(2 * channels as u32);
+    let stream = p.ask::<protocol::CreateRecordStreamReply>(Command::CreateRecordStream(protocol::RecordStreamParams {
+        source_index: Some(source.index),
+        sample_spec: protocol::SampleSpec { format: protocol::SampleFormat::S16Le, channels: channels as u8, sample_rate: rate },
+        channel_map: if channels == 1 { protocol::ChannelMap::mono() } else { protocol::ChannelMap::stereo() },
+        buffer_attr: protocol::stream::BufferAttr { fragment_size: fragment, ..Default::default() },
+        // The default input is followed where it goes; one named is that one or none.
+        flags: protocol::stream::StreamFlags { adjust_latency: true, no_move: device.is_some(), ..Default::default() },
+        props,
+        ..Default::default()
+    }))?;
+    ready(Ok(described.clone()));
+    p.sock.get_ref().set_read_timeout(Some(std::time::Duration::from_millis(250))).ok();
+    let mut buf = Vec::new();
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        match std::io::BufRead::fill_buf(&mut p.sock) {
+            Ok([]) => return Err("the sound server closed the connection".into()),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        let desc = protocol::read_descriptor(&mut p.sock).map_err(|e| e.to_string())?;
+        if desc.length > LEVEL_PACKET_MAX {
+            return Err(format!("a packet of {} bytes", desc.length));
+        }
+        buf.resize(desc.length as usize, 0);
+        std::io::Read::read_exact(&mut p.sock, &mut buf).map_err(|e| e.to_string())?;
+        if desc.channel == stream.channel {
+            feed(&buf);
+            continue;
+        }
+        if desc.channel == u32::MAX {
+            match Command::read_tag_prefixed(&mut std::io::Cursor::new(&buf), p.version) {
+                Ok((_, Command::RecordStreamKilled(_))) => return Err(format!("the input \"{described}\" went away")),
+                Ok((_, Command::Error(e))) => return Err(format!("the sound server said {e:?}")),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn set_volume(p: &mut Pulse, sink: bool, index: u32, channels: usize, v: f64) -> R<()> {
     let mut cv = ChannelVolume::empty();
     let raw = Volume::from_u32_clamped((v.clamp(0.0, 1.0) * Volume::NORM.as_u32() as f64).round() as u32);

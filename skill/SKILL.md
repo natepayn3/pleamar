@@ -303,6 +303,11 @@ scene Notices {
 - **Pictures the logic has**: `image me = data "me"` (bytes from the logic),
   `sys.ask("clipboard.image")` for a copied picture, `sys.ask("files.pick", "open",
   "*.png")` for the desktop's own file chooser.
+- **The microphone** (`services: "microphone"`): `microphone.open({ rate = 16000 })`,
+  then `microphone.record("note.wav")` / `.stop()`, or `microphone.pipe(id)` to a
+  program started with `spawn(…, { stdin = "open" })` (a speech-to-text reading
+  16-bit PCM); `on("microphone", fn(e))` gives `e.level`, `e.state`, `e.saved`. Show
+  `service microphone { on: bool }` as an indicator. Never a sample in Luau.
 
 ## When the language falls short: your own shader
 
