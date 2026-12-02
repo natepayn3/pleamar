@@ -2224,7 +2224,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "pleamar"
-version = "0.8.0-exp.70"
+version = "0.8.0-exp.71"
 dependencies = [
  "accesskit",
  "accesskit_unix",

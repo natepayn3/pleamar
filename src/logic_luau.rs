@@ -189,6 +189,8 @@ fn slotted(slots: &mut Vec<Option<String>>, key: &str, capacity: usize, list: &T
                 Value::Nil => None,
                 Value::Integer(n) => Some(n.to_string()),
                 Value::Number(x) => Some(x.to_string()),
+                // A text with a broken letter (cut in the middle of one) is a key all the same.
+                Value::String(s) => Some(s.to_string_lossy()),
                 v => Some(v.to_string()?),
             },
             _ => None,
@@ -250,6 +252,9 @@ fn read_rows(changes: &mut Vec<Change>, prefix: &str, m: &crate::scene::Model, l
                 (FieldType::Text | FieldType::Image(..), fallback) => {
                     let t = match &v {
                         Value::Nil => if let FieldValue::Text(t) = fallback { t.clone() } else { String::new() },
+                        // A text with a broken letter (a logic that cut it in the middle of one) is
+                        // shown with � in its place: never the whole list refused for it.
+                        Value::String(s) => s.to_string_lossy(),
                         other => other.to_string()?,
                     };
                     text(c, name, t);
@@ -1138,7 +1143,12 @@ impl LuauScript {
         let (tx, c) = (self.tx.clone(), self.c.clone());
         let pre = self.prefix.clone();
         let frontier = self.frontier.clone();
-        let set = lua.create_function(move |_, (_, k, v): (Table, String, String)| {
+        let set = lua.create_function(move |lua, (_, k, v): (Table, String, Value)| {
+            // A text with a broken letter (cut in the middle of one) is shown with � in its place.
+            let v = match v {
+                Value::String(s) => s.to_string_lossy(),
+                other => <String as mlua::FromLua>::from_lua(other, lua)?,
+            };
             not_its_own(&c.lock().unwrap(), &pre, "text", &k)?;
             let k = named(&c.lock().unwrap(), &pre, &k);
             if !c.lock().unwrap().texts.contains_key(&k) {
