@@ -1314,6 +1314,9 @@ struct State {
     /// To receive what gets dragged from another application.
     drag_and_drop: Option<DataDeviceManagerState>,
     data_device: Option<DataDevice>,
+    /// Where something dragged from another application is now: the piece of the plane its
+    /// surface shows, added to where the compositor says it is in that surface (#180).
+    drag_origin: (f32, f32),
     quit: bool,
     to_render: Sender<ToRender>,
     qh: QueueHandle<State>,
@@ -2702,6 +2705,7 @@ pub fn run_event_loop(wanted: Vec<Surface>, extra_height: u32, instance: wgpu::I
         mods: Mods::default(),
         drag_and_drop: DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_device: None,
+        drag_origin: (0.0, 0.0),
         quit: false,
         to_render,
     };
@@ -3047,6 +3051,25 @@ impl PointerHandler for State {
     }
 }
 
+impl State {
+    /// The piece of the plane a surface of ours shows, where (0, 0) of it is: a popup's, a
+    /// lock face's or a placed surface's —each copy of `screens: each` its own—. As the
+    /// mouse's events add it (`pointer_frame`).
+    fn plane_origin(&self, surface: &wl_surface::WlSurface) -> (f32, f32) {
+        // (Where there is no xdg-shell, the mouse adds nothing either.)
+        let Some(pp) = POPUPS.get() else { return (0.0, 0.0) };
+        if let Some(c) = LOCKS.get() {
+            if let Some(o) = c.engaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|ec| ec.faces.iter().find(|k| k.surface.wl_surface() == surface).map(|k| k.view_origin)) {
+                return o;
+            }
+        }
+        if let Some(a) = pp.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|a| a.popup.wl_surface() == surface).map(|a| a.origin) {
+            return a;
+        }
+        self.placed.iter().find(|p| p.role.wl() == surface).map_or((0.0, 0.0), |p| self.wanted[p.which].origin)
+    }
+}
+
 /// What we know how to receive, in order of preference: files, and otherwise, text.
 const MIME_TYPES: [&str; 3] = ["text/uri-list", "text/plain;charset=utf-8", "text/plain"];
 
@@ -3057,7 +3080,7 @@ fn current_drag_offer(d: &wayland_client::protocol::wl_data_device::WlDataDevice
 /// Dragging from another application. While it lasts, the compositor doesn't send the
 /// mouse the usual way: it arrives through here, and gets forwarded the same.
 impl DataDeviceHandler for State {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, d: &wayland_client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64, _: &wl_surface::WlSurface) {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, d: &wayland_client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64, surface: &wl_surface::WlSurface) {
         if let Some(o) = current_drag_offer(d) {
             let mime = o.with_mime_types(|t| MIME_TYPES.iter().find(|q| t.iter().any(|x| x == *q)).map(|q| q.to_string()));
             o.accept_mime_type(o.serial, mime);
@@ -3066,7 +3089,11 @@ impl DataDeviceHandler for State {
         // `drag.over`: something is being carried over the surface, not
         // yet let go. A scene can open its arms before it arrives.
         let _ = self.to_render.send(ToRender::Fact("drag.over", 1.0));
-        let _ = self.to_render.send(ToRender::Pointer(Some((x as f32, y as f32))));
+        // As the mouse is: in the piece of the plane the surface it is over shows. A copy of
+        // `screens: each` shows its own piece; without this, a drag over the second monitor's
+        // was heard by the first's zones until it was let go (#180).
+        self.drag_origin = self.plane_origin(surface);
+        let _ = self.to_render.send(ToRender::Pointer(Some((x as f32 + self.drag_origin.0, y as f32 + self.drag_origin.1))));
     }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wayland_client::protocol::wl_data_device::WlDataDevice) {
         // Let go on it, it stays over until what was let go has arrived: the
@@ -3078,7 +3105,7 @@ impl DataDeviceHandler for State {
         }
     }
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wayland_client::protocol::wl_data_device::WlDataDevice, x: f64, y: f64) {
-        let _ = self.to_render.send(ToRender::Pointer(Some((x as f32, y as f32))));
+        let _ = self.to_render.send(ToRender::Pointer(Some((x as f32 + self.drag_origin.0, y as f32 + self.drag_origin.1))));
     }
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wayland_client::protocol::wl_data_device::WlDataDevice) {}
     fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, d: &wayland_client::protocol::wl_data_device::WlDataDevice) {
