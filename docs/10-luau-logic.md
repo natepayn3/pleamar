@@ -282,6 +282,61 @@ for jpeg in frames():                       # bytes of each JPEG, as they come
     conn.sendall(struct.pack("<IBIIQ", len(jpeg), ord("J"), 0, 0, 0) + jpeg)
 ```
 
+### Camera and screen
+
+A camera, or a monitor, is a live picture made by pleamar itself: the same
+`stream.open`, with the camera or the screen as where its frames come from, and
+everything above holds —the newest frame only, decoded only while drawn, its
+`on("stream:NAME", …)`, `stream.NAME.live` in the scene, `stream.close`—.
+
+```lua
+stream.open("cam", { camera = true })                          -- the first camera, 1280×720 or the nearest, 30 fps
+stream.open("cam", { camera = "/dev/video2" })                 -- that one (on Windows, its name or id)
+stream.open("cam", { camera = { device = "/dev/video0", width = 640, height = 480, fps = 15, format = "yuyv" } })
+stream.open("desk", { screen = true })                         -- the first monitor, at most 15 copies a second
+stream.open("desk", { screen = { output = "DP-1", fps = 30 } }) -- by its name, as screen.name or screen.outputs say it
+
+sys.ask("camera.devices")  -- { { id = "/dev/video0", name = "Integrated Camera", formats = { "MJPG", "YUYV" }, sizes = { "1280x720", … } }, … }
+sys.ask("screen.outputs")  -- { { name = "DP-1", width = 2560, height = 1440 }, … }
+```
+
+**Each is a service the scene declares**, `permissions { services: "camera" }`
+or `"screen"` —and not `"stream"`, which is for frames other programs send—.
+Undeclared, `stream.open` is an error that says what to write (`the scene gives
+no permission to use the 'camera' service … permissions { services: "camera" }`).
+They are printed with the rest when the scene starts, and shown by `--approve`
+(and `--approve --json`) for a plugin, so whoever runs a scene or approves a
+plugin sees that it can look through the camera or at the screen.
+
+**While it captures, the scene knows it, and so does the log.** A scene that
+declares `"camera"` reads the fact **`camera.on`** (and one that declares
+`"screen"`, **`screen.on`**): true from the moment a source of it is opened until
+it is closed, ends or fails, set by the render without the logic. It is the
+pilot light the person should see, and the scene's to draw:
+
+```plm
+permissions { services: "camera" }
+image cam = stream "cam", 0, 0
+image cam { at: 0, 0; size: 640, 360; fit: cover }
+box { from: 12, 12; size: 10, 10; corner: 5; color: if(camera.on, #e5484d, #3a3f48) }
+```
+
+And pleamar writes a line when it starts and when it stops, whatever the scene
+draws: `camera · cam: on, /dev/video0 (Integrated Camera) 1280×720 MJPG 30 fps`,
+`camera · cam: off`; `screen · desk: on, monitor DP-1`, `screen · desk: off`.
+
+| | Camera | Screen |
+| --- | --- | --- |
+| Linux | Video4Linux2 (`/dev/video*`), spoken to directly: no library. MJPEG is taken first (what USB cameras give at 720p and up), then NV12, I420, YUYV; `format` chooses. The frames go as they come: MJPEG as JPEGs (the Huffman tables a camera leaves out are put back), YUYV repacked to I420, made colour on the card | Wayland, with ext-image-copy-capture or wlr-screencopy (pleamar-wm, Hyprland, Sway, niri…), on a connection of its own. A copy only when the monitor changed, into one buffer kept, BGRA. GNOME and KDE share the screen only through the desktop portal and PipeWire, not written yet: there it is an error that says so |
+| Windows | Media Foundation's source reader, asked for NV12 of the size and rate nearest to those asked for (it decodes MJPEG itself). Windows' privacy settings decide whether a desktop program may use the camera | DXGI Desktop Duplication: the monitor as Windows composes it, copied when it changes. Monitors are named `DISPLAY1`, `DISPLAY2`… |
+| `fps` | asked of the camera; it gives what it gives | at most that many copies a second (15), 60 at most |
+
+A camera in use by another program is an error that says so; one unplugged
+ends the source with `error`. A monitor is copied only while the scene draws
+its picture (after the first frame, which is always made): one nobody looks at
+costs nothing. YUV from a camera is made colour as the camera says it is
+(BT.601 or 709, limited or full range); `colour` and `range` say it otherwise.
+
 ## The system services
 
 `sys.watch(name, fn)` listens to something that happens in the system. The function receives the state right now and then every change, as a table. **The names are the same on every system**; who answers is `src/platform/`'s business. If this system does not have that service, `sys.watch` returns `false` and the scene decides what to do without it.

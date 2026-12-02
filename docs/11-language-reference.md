@@ -899,6 +899,14 @@ render as it changes and never once per frame: **`stream.cam.width`**,
 frame and its feed goes on), **`stream.cam.ended`** and **`stream.cam.error`**
 (the last three true or false). A source's name is letters, digits and `_`.
 
+**A camera or a monitor** is a live source too, opened by the logic with
+`stream.open("cam", { camera = true })` or `{ screen = "DP-1" }` (see [the
+logic](10-luau-logic.md), *Camera and screen*). Each is a service the scene
+declares, `permissions { services: "camera" }` or `"screen"`, and a scene that
+declares one reads **`camera.on`** or **`screen.on`**: true while a source of it
+is capturing, from when it is opened until it is closed, ends or fails. It is
+the pilot light to draw: `box { …; color: if(camera.on, #e5484d, #3a3f48) }`.
+
 ```plm
 scene Screencast {
     surface { size: 640, 400 }

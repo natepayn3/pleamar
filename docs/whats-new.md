@@ -2,6 +2,18 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **A camera and a monitor, live.** `stream.open("cam", { camera = true })`
+  and `stream.open("desk", { screen = "DP-1" })` make a live picture of the
+  first camera or of a monitor, painted as any other: the newest frame only,
+  decoded only while drawn. Linux speaks Video4Linux2 directly (MJPEG, NV12,
+  I420, YUYV, made colour on the card) and copies a monitor with
+  ext-image-copy-capture or wlr-screencopy only when it changes; Windows uses
+  Media Foundation for the camera and DXGI Desktop Duplication for the screen.
+  No new library on Linux; on Windows, the system's own. Each is a service the
+  scene declares (`services: "camera"`, `"screen"`), shown with its permissions
+  and by `--approve`; while one captures, the scene reads `camera.on` or
+  `screen.on` for its pilot light, and pleamar logs when it starts and stops.
+  `sys.ask("camera.devices")` and `sys.ask("screen.outputs")` list them.
 - **Language 0.15: a live picture declared, and the hosts it may come from.**
   `image cam = stream "cam", 0, 0` declares a live source, and the scene reads
   `stream.cam.width`, `.height`, `.fps`, `.live`, `.ended`, `.error` without the

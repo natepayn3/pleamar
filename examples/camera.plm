@@ -1,0 +1,26 @@
+// A camera as a live picture (`stream.open(name, { camera = … })`, see
+// docs/10-luau-logic.md, *Camera and screen*). The camera is a service of its
+// own: the scene declares it, and while it captures it reads `camera.on`, the
+// pilot light the person should see.
+//
+//     pleamar --scene examples/camera.plm
+//
+// Linux (Video4Linux2) and Windows (Media Foundation). With no camera, the
+// line at the bottom says why.
+language 0.15
+
+scene Camera {
+    surface { size: 660, 420; kind: window; title: "Camera" }
+    permissions { services: "camera" }
+
+    image cam = stream "cam", 0, 0
+    text state = "opening"
+
+    box { from: 0, 0; size: 660, 420; color: #121418 }
+    image cam { at: 10, 10; size: 640, 360; fit: contain; opacity: if(stream.cam.live, 1, 0.4) }
+
+    // The pilot: red while the camera is on, whatever the logic does.
+    box { from: 18, 390; size: 12, 12; corner: 6; color: if(camera.on, #e5484d, #3a3f48) }
+    text "{state}" { at: 38, 396; anchor: left center; size: 13; color: #c9d1e0 }
+    text "{stream.cam.width}×{stream.cam.height} · {stream.cam.fps} fps" { at: 646, 396; anchor: right center; size: 13; color: #8a93a3 }
+}

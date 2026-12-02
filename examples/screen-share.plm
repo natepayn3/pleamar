@@ -1,0 +1,27 @@
+// A monitor as a live picture (`stream.open(name, { screen = … })`, see
+// docs/10-luau-logic.md, *Camera and screen*): what a screen-sharing window
+// shows before it sends anything. The screen is a service of its own: the
+// scene declares it, and while it is copied it reads `screen.on`.
+//
+//     pleamar --scene examples/screen-share.plm
+//
+// Linux under a compositor with ext-image-copy-capture or wlr-screencopy
+// (pleamar-wm, Hyprland, Sway, niri…), and Windows (Desktop Duplication).
+// A copy is made only when the monitor changes, at most `fps` a second, and
+// only while the scene draws it.
+language 0.15
+
+scene ScreenShare {
+    surface { size: 660, 420; kind: window; title: "Sharing the screen" }
+    permissions { services: "screen" }
+
+    image desk = stream "desk", 0, 0
+    text state = "opening"
+
+    box { from: 0, 0; size: 660, 420; color: #121418 }
+    image desk { at: 10, 10; size: 640, 360; fit: contain; opacity: if(stream.desk.live, 1, 0.4) }
+
+    box { from: 18, 390; size: 12, 12; corner: 6; color: if(screen.on, #e5484d, #3a3f48) }
+    text "{state}" { at: 38, 396; anchor: left center; size: 13; color: #c9d1e0 }
+    text "{stream.desk.width}×{stream.desk.height} · {stream.desk.fps} fps" { at: 646, 396; anchor: right center; size: 13; color: #8a93a3 }
+}

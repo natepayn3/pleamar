@@ -296,6 +296,10 @@ scene Notices {
   `stream.NAME.live`, `.width`…), and `stream.open(NAME, { spawn = {…} | connect =
   "127.0.0.1:port" })` in the logic (`services: "stream"`; another machine also
   needs `hosts: "host:port"`). Never swap a file per frame for this.
+- **The camera or a monitor, live**: the same picture, opened with
+  `stream.open(NAME, { camera = true })` or `{ screen = "DP-1" }` and declared
+  `services: "camera"` / `"screen"`; draw a pilot light from `camera.on` /
+  `screen.on` (`sys.ask("camera.devices")`, `sys.ask("screen.outputs")` list them).
 - **Pictures the logic has**: `image me = data "me"` (bytes from the logic),
   `sys.ask("clipboard.image")` for a copied picture, `sys.ask("files.pick", "open",
   "*.png")` for the desktop's own file chooser.
