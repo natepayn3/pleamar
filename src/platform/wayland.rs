@@ -938,6 +938,8 @@ struct WaylandWindow {
     effect: Mutex<Option<ExtBackgroundEffectSurfaceV1>>,
     /// To see what it has behind. Only layers: for a window it's not known where it is.
     backdrop: Option<Arc<BackdropTarget>>,
+    /// A lock surface: nothing is behind it (`nothing_behind`).
+    lock: bool,
     /// With frames of its own, the queue that hands them to the compositor:
     /// its other commits go through it too, after the frames asked before.
     /// Committed straight away, the input region's first commit overtook the
@@ -976,6 +978,10 @@ fn keyboard_interactivity(t: Keyboard) -> KeyboardInteractivity {
 }
 
 impl PlatformWindow for WaylandWindow {
+    fn nothing_behind(&self) -> bool {
+        self.lock
+    }
+
     /// A window's smallest, from now on (`min_size:` under a `zoom:`): the compositor keeps to it
     /// from its next stretch.
     fn set_min_size(&self, size: (u32, u32)) {
@@ -2047,7 +2053,7 @@ fn lock_face_to_render(c: &Locks, face: &mut LockFace, size: (u32, u32)) {
         let _ = c.to_render.send(ToRender::Sheet(Box::new(gpu::NewSheet {
             id: face.id,
             target: gpu::Target::Surface(paints),
-            window: Box::new(WaylandWindow { wl: face.surface.wl_surface().clone(), compositor: c.compositor.clone(), cursors: c.cursors.clone(), serial: c.serial.clone(), layer: None, toplevel: None, qh: c.qh.clone(), id: face.id, effect: Mutex::new(None), backdrop: None, shown: Default::default(), viewport: face.viewport.is_some(), frame: Default::default() }),
+            window: Box::new(WaylandWindow { wl: face.surface.wl_surface().clone(), compositor: c.compositor.clone(), cursors: c.cursors.clone(), serial: c.serial.clone(), layer: None, toplevel: None, qh: c.qh.clone(), id: face.id, effect: Mutex::new(None), backdrop: None, lock: true, shown: Default::default(), viewport: face.viewport.is_some(), frame: Default::default() }),
             scale: 1.0,
             size,
             mhz: face.mhz,
@@ -2581,7 +2587,7 @@ impl PopupHandler for State {
             let _ = self.to_render.send(ToRender::Sheet(Box::new(gpu::NewSheet {
                 id: a.id,
                 target: gpu::Target::Surface(surface),
-                window: Box::new(WaylandWindow { wl: a.popup.wl_surface().clone(), compositor: self.compositor.clone(), cursors: e.cursors.clone(), serial: e.serial.clone(), layer: None, toplevel: None, qh: e.qh.clone(), id: a.id, effect: Mutex::new(None), backdrop: a.backdrop.clone(), shown: Default::default(), viewport: a.viewport.is_some(), frame: Default::default() }),
+                window: Box::new(WaylandWindow { wl: a.popup.wl_surface().clone(), compositor: self.compositor.clone(), cursors: e.cursors.clone(), serial: e.serial.clone(), layer: None, toplevel: None, qh: e.qh.clone(), id: a.id, effect: Mutex::new(None), backdrop: a.backdrop.clone(), lock: false, shown: Default::default(), viewport: a.viewport.is_some(), frame: Default::default() }),
                 scale: a.parent.scale,
                 size: a.size,
                 mhz: a.parent.mhz,
@@ -2867,7 +2873,7 @@ impl State {
             let _ = self.to_render.send(ToRender::Sheet(Box::new(gpu::NewSheet {
                 id: p.id,
                 target: gpu::Target::Surface(surface),
-                window: Box::new(WaylandWindow { wl: p.role.wl().clone(), compositor: self.compositor.clone(), cursors: self.cursors.clone(), serial: self.serial.clone(), layer: p.role.layer().cloned(), toplevel: p.role.toplevel(), qh: self.qh.clone(), id: p.id, effect: Mutex::new(None), backdrop: p.backdrop.clone(), shown: Default::default(), viewport: p.viewport.is_some(), frame: Default::default() }),
+                window: Box::new(WaylandWindow { wl: p.role.wl().clone(), compositor: self.compositor.clone(), cursors: self.cursors.clone(), serial: self.serial.clone(), layer: p.role.layer().cloned(), toplevel: p.role.toplevel(), qh: self.qh.clone(), id: p.id, effect: Mutex::new(None), backdrop: p.backdrop.clone(), lock: false, shown: Default::default(), viewport: p.viewport.is_some(), frame: Default::default() }),
                 scale: p.scale,
                 size,
                 mhz,

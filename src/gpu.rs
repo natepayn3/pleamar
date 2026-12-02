@@ -6347,7 +6347,11 @@ impl Gpu {
             l.damage_log.clear();
         }
         let whole_screen = matches!(&l.target, Target::Frames(f) if f.whole_screen());
-        if !l.wants_lens || !self.can_copy || whole_screen || self.effects_off {
+        // A lock surface has nothing behind it either, and nothing to capture: its glass bends
+        // what the scene painted under it. With a lens it waited for a capture that never came,
+        // and frosted in place instead of bending (a lock's glass looked unlike a panel's).
+        let nothing_behind = l.window.nothing_behind();
+        if !l.wants_lens || !self.can_copy || whole_screen || nothing_behind || self.effects_off {
             l.lens = None;
         } else if l.lens.as_ref().is_none_or(|x| x.blur_generation() != self.blur.generation) {
             l.lens = Some(crate::lens::Lens::new(&self.device, self.format, l.px, &self.blur));
@@ -6432,7 +6436,7 @@ impl Gpu {
         // A glass bends what is behind it when that is known: captured, or all
         // the scene's own on a monitor of pleamar-wm's. Otherwise what the scene
         // painted under it is veiled (frosted in place), and the rest is the compositor's.
-        let behind_known = l.lens.as_ref().is_some_and(|x| x.ready) || (whole_screen && l.own.is_some());
+        let behind_known = l.lens.as_ref().is_some_and(|x| x.ready) || ((whole_screen || nothing_behind) && l.own.is_some());
         u[128] = behind_known as u8 as f32;
         let veils: Vec<u32> = if with_own && l.own.is_some() {
             d.glass_marks

@@ -1613,6 +1613,13 @@ pub trait PlatformWindow: Send {
     }
     /// Forget the capture that's on the way: it won't arrive anymore.
     fn cancel_backdrop(&self) {}
+    /// Nothing of anyone else's is ever seen behind it: a lock surface covers its
+    /// monitor and the compositor shows nothing under it. Its glass bends what the
+    /// scene itself painted under it, like on a monitor of pleamar-wm's own, and
+    /// never waits for a capture (there is none to take).
+    fn nothing_behind(&self) -> bool {
+        false
+    }
     /// When the last capture asked for really went to the compositor: a platform that sends it
     /// after the frame has reached it (once the card has finished that frame) says `Some(None)`
     /// while it has not gone yet. `None`, the moment it was asked.
