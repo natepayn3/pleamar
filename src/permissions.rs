@@ -230,6 +230,9 @@ pub fn describe(p: &Permissions) -> String {
     if p.services.iter().any(|x| says_to_all(x)) {
         s.push_str(" · ⚠ say:* tells any running scene anything --say can, quit included");
     }
+    if p.services.iter().any(|x| x == "microphone" || x == "microphone.*") {
+        s.push_str(" · 🎙 microphone: it can listen, record and hand what it hears to its programs");
+    }
     s
 }
 
@@ -332,6 +335,14 @@ mod tests {
         let all = describe(&p(&["audio", "say:*"]));
         assert!(all.contains("say:* ⚠"), "{all}");
         assert!(all.contains("⚠ say:* tells any running scene"), "{all}");
+    }
+
+    #[test]
+    fn listening_is_said_plainly() {
+        let p = Permissions { services: vec!["microphone".into()], ..Default::default() };
+        let said = describe(&p);
+        assert!(said.contains("services: microphone") && said.contains("🎙 microphone: it can listen"), "{said}");
+        assert!(!describe(&Permissions { services: vec!["audio".into()], ..Default::default() }).contains('🎙'));
     }
 
     #[test]

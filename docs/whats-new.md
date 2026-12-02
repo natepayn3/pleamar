@@ -2,6 +2,17 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **The microphone, and sound on Windows.** With `services: "microphone"` a
+  logic opens an input (`microphone.open({ device, rate, channels })`) and sends
+  what it hears to a WAV in the scene's folder (`microphone.record`), to the
+  input of a program it started —a speech-to-text reading 16-bit PCM—
+  (`microphone.pipe(id)`), and into a level; it is told how it goes with
+  `on("microphone", …)`, never sample by sample. While anything listens, the
+  scene's `service microphone` says `microphone.on` for an indicator, and each
+  start and stop is logged. Linux: a record stream of the sound server; Windows:
+  WASAPI. And on Windows `sound.play` and `sound.tone` are heard now: the mixer
+  goes out through WASAPI there. The mixer also takes a sound that arrives as it
+  plays and counts what has sounded (the clock a video will keep to).
 - **Language 0.15: a live picture declared, and the hosts it may come from.**
   `image cam = stream "cam", 0, 0` declares a live source, and the scene reads
   `stream.cam.width`, `.height`, `.fps`, `.live`, `.ended`, `.error` without the

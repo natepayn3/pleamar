@@ -163,12 +163,68 @@ sound.volume(0.6)       -- how loud everything this program plays is
 | `ms` · `attack` · `release` | how long it lasts, how long it takes to rise and how long to fall, in milliseconds |
 | `duty` | of a square wave, how much of each turn it is up: 0.5 is even, 0.2 thin and nasal |
 
-Everything a program plays is mixed here and goes to the sound server as one
-stream (PulseAudio's protocol, which PipeWire speaks too), opened the first
-time something sounds and let go after a few seconds of silence. Up to 48
-things sound at once (and up to 4096 wait their turn); what a logic left
-sounding, or waiting, stops when it is reloaded.
+Everything a program plays is mixed here and goes out as one stream, opened
+the first time something sounds and let go after a few seconds of silence: on
+Linux to the sound server (PulseAudio's protocol, which PipeWire speaks too), on
+Windows through WASAPI (the default output; Windows converts to what the device
+takes). Up to 48 things sound at once (and up to 4096 wait their turn); what a
+logic left sounding, or waiting, stops when it is reloaded.
 On a machine with no sound server it says so once, and nothing is heard.
+
+## The microphone
+
+With `services: "microphone"`, the logic can listen. **Its samples never come
+to Luau**: they go, on a thread of their own, where the logic says —a WAV file,
+the input of a program it started, a level for a meter—, and the logic is told
+how it goes, up to 20 times a second.
+
+```lua
+for _, d in ipairs(microphone.devices()) do print(d.id, d.name, d.default) end
+microphone.open()                                         -- the default input, 16 kHz, one channel
+microphone.open({ device = "alsa_input.usb-…", rate = 48000, channels = 2 })   -- or that one
+
+local path = microphone.record("notes/today.wav")         -- a WAV, in this scene's own folder
+local saved, seconds = microphone.stop()                  -- the recording ends; the microphone stays open
+
+-- What it hears, to a speech-to-text program, as 16-bit samples on its input
+local stt = spawn("whisper-stream", { "--rate", "16000" }, function(line) text.heard = line end, nil, { stdin = "open" })
+microphone.pipe(stt)                                      -- { wav = true }: a WAV header first, for programs that want one
+microphone.unpipe()                                       -- or write(stt) to close its input: that lets go too
+
+on("microphone", function(e)
+    fact.mic_level = e.level                              -- 0..1, the loudest of each 20th of a second
+    if e.saved then print("saved", e.saved, e.saved_seconds) end
+    if e.state == "error" then print(e.error) end
+end)
+microphone.close()                                        -- a recording going is saved first
+```
+
+| | |
+| --- | --- |
+| `microphone.devices()` | the inputs there are, `{ { id, name, default }, … }`. The monitors of the outputs are not listed (on Linux one can still be opened by its name: it records what plays) |
+| `microphone.open(how)` | opens it, and answers once the system has (or errs with why: no such input, no microphone, the system refused). `device` an `id` from `devices()` —left out, the default input, followed if the default changes; one named is that one, and if it goes the capture ends with an error, never silently on another—; `rate` 8000 to 192000 (16000 by default, what speech recognition wants); `channels` 1 (default) or 2. One open per logic: opening again closes the one before |
+| `microphone.record(name)` | records from now on into a WAV (16-bit) named `name` —ending in `.wav`— inside the scene's own folder (the one `files` uses; no paths, no `..`), and answers its full path. One recording at a time: a new one ends the one before |
+| `microphone.stop()` | ends the recording: where it was saved and how many seconds, or nothing |
+| `microphone.pipe(id, how)` | hands what it hears to the input of a program started with `spawn(…, { stdin = "open" })`: raw 16-bit little-endian samples at the rate and channels it was opened with (`{ wav = true }` puts a WAV header of no known length first). A program that does not keep up loses pieces —`e.dropped` counts the bytes— and never holds the microphone up; one that goes is let go. `write(id)` closing its input unpipes it first |
+| `microphone.unpipe()` | stops handing it over; answers to whom it was |
+| `microphone.close()` | closes it; a recording going is saved first, and answered as `stop()` does |
+| `microphone.info()` | how it is now (as the event), or nil |
+| `on("microphone", fn)` | told how it goes: `state` (`"open"`, `"closed"`, `"error"`), `level`, `device` (its name), `rate`, `channels`, `recording` (the path, or nil), `seconds` recorded, `piping` (the program's id, or nil), `dropped`, `error`, and when a recording is saved `saved` and `saved_seconds`. Only when something changes, and the level at most 20 times a second |
+
+**Privacy.** It needs `services: "microphone"`, which the startup line and
+`pleamar --approve` show with a 🎙 (a plugin's has to be approved, as always);
+without it, `microphone.open` errs saying what to declare. While anything in the
+program listens, the `microphone` service says so —`service microphone { on: bool;
+level: number }` and `microphone.on` in the scene, for an indicator that does not
+depend on the logic telling it— and each start and stop goes to the log with whose
+logic it was (`microphone · notes listens to "Blue Yeti" (16000 Hz, 1 channel)`).
+A logic reloaded closes what it opened, saving its recording.
+
+On Linux it is a record stream of the sound server (the same protocol as
+`audio.level`; the server converts to the rate and channels asked for). On
+Windows it is WASAPI through `cpal`, in the device's own format, converted here;
+Windows' own microphone privacy setting has to allow desktop apps, or the open
+errs with what Windows said.
 
 ## Live pictures: `stream:NAME`
 
@@ -295,6 +351,7 @@ for jpeg in frames():                       # bytes of each JPEG, as they come
 | `audio` | `{ volume = 0.54, muted = false, input, input_muted, outputs, inputs, apps }`: the default output and input (0..1, as the mixer shows it), the devices for each, `{ { id, name, default }, … }`, and what is playing, `apps = { { id, name, icon, binary, title, volume, muted, playing }, … }`: one per stream (a browser has one for each tab that sounds), `icon` its icon name (or its program's, in lower case, if it does not say), `title` what it plays, `playing` false while it is paused. Event sounds (a click, a notice's chime) are left out | Linux: PulseAudio's protocol spoken directly (PipeWire speaks it too), told of changes; nothing is spawned. Without a sound server to speak to, `wpctl` |
 | `sys.call("audio.volume", 0.5)` · `("audio.step", -0.05)` · `("audio.mute")` · `("audio.input", 0.8)` · `("audio.input_mute")` · `("audio.default", id)` · `("audio.app_volume", id, 0.5)` · `("audio.app_mute", id[, true])` | set it, move it one step, silence it (or `("audio.mute", true)`), the same for the input, where it plays or listens (an `id` from the lists), and one application's volume or silence (an `id` from `apps`) | `apps`, `app_volume` and `app_mute` need a sound server (PulseAudio or PipeWire); with `wpctl` alone there are no `apps` |
 | `audio.level` | `{ level = 0.31 }`: how loud what plays on the default output is, 0..1, the loudest sample of each moment, up to 30 times a second and only when it changes (a silence is told once). It is the signal, not the volume: a meter or a bar that moves with the music. It is the peak of the server's mono mix of the channels, so stereo in opposite phase, or on one side only, reads lower than either channel would. After 250 ms with no reading, or when the output changes or goes away, it is 0 at once. It follows the default output when that changes. Listening takes `services: "audio"`; nothing runs until a scene or a logic asks for it | Linux: a record stream on the default output's monitor with the server's peak detection, as pavucontrol's meters do: the server measures, one number comes each time. Without a sound server, not available |
+| `microphone` | `{ on, level, recording, piping, device }`: whether anything in this program is listening to a microphone (see *The microphone*), how loud it hears, whether it records or pipes, and which input. For an indicator. Takes `services: "microphone"` | Every system: it is pleamar's own capture that it reports |
 | `battery` | `{ present, percent, charging }`; a desktop answers `{ present = false }` | Linux: `/sys/class/power_supply`, told of changes by the kernel (a charger plugged in or out shows within a second), and looked at again every 20 s |
 | `brightness` | `{ present, level }`; with no backlight, `{ present = false }` | Linux: `/sys/class/backlight` |
 | `sys.call("brightness.level", 0.6)` | set it | Linux: `brightnessctl`, which is who has the permission |

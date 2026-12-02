@@ -55,6 +55,7 @@ mod logic_luau;
 mod permissions;
 mod picture;
 mod stream;
+mod microphone;
 mod platform;
 mod probe;
 mod report;
@@ -1087,6 +1088,8 @@ fn quit() -> ! {
     if let Some(f) = BEFORE_QUIT.lock().unwrap().take() {
         f();
     }
+    // A recording going is finished, before its programs are let go.
+    microphone::close_all();
     #[cfg(feature = "luau")]
     logic_luau::stop_children();
     leave(0)

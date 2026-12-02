@@ -23,7 +23,7 @@ fn dir_for(owner: &str) -> PathBuf {
 }
 
 /// A file name, not a path: letters, digits, `_`, `-`, `.` and folders inside.
-fn path_in(owner: &str, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn path_in(owner: &str, name: &str) -> Result<PathBuf, String> {
     let clean = !name.is_empty()
         && !name.starts_with('/')
         && name.split('/').all(|t| !t.is_empty() && t != ".." && t != "." && t.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)));
