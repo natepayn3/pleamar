@@ -629,6 +629,44 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_counts_for_the_group_it_is_written_in_whatever_is_painted_next() {
+        // pleamar#181: a zone paints nothing and stands at the place of the instruction after
+        // it. `late` ends the group (nothing of it painted after), so it stood just past the
+        // group and was not offered; `before`, written just before the group, stood at its
+        // first place and was. `after` is the parent's too.
+        let dir = std::env::temp_dir().join(format!("pleamar-hint-181-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str, except: &str| {
+            let path = dir.join(name);
+            std::fs::write(
+                &path,
+                format!("scene Edges {{\n    surface {{ size: 400, 200 }}\n    zone box before {{ from: 200, 0; size: 50, 50; cursor: pointer; label: \"Before\" }}\n    group {{\n        box {{ from: 0, 0; size: 50, 50; color: #ffffff }}\n        zone box early {{ from: 0, 0; size: 50, 50; cursor: pointer; label: \"Early\" }}\n        box {{ from: 0, 60; size: 50, 50; color: #ffffff }}\n        zone box late {{ from: 0, 60; size: 50, 50; cursor: pointer; label: \"Late\" }}\n        hints walk {{ max: 8{except} }}\n    }}\n    zone box after {{ from: 300, 0; size: 50, 50; cursor: pointer; label: \"After\" }}\n    box {{ from: 300, 0; size: 50, 50; color: #ffffff }}\n}}\n"),
+            )
+            .unwrap();
+            crate::language::read_file(path.to_str().unwrap())
+        };
+        let scene = read("edges.plm", "").map(|(s, _)| s).unwrap_or_else(|e| panic!("it reads: {e:?}"));
+        // `except:` names the last zone of the group: it is the group's, so it is no slip.
+        let excepted = read("except.plm", "; except: late");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(excepted.is_ok(), "`except: late` names a zone of the group: {:?}", excepted.err());
+        let names: Vec<&str> = scene.zones.iter().map(|z| z.id).collect();
+        let n = names.len();
+        let bounds: Vec<Option<[f32; 4]>> = scene.zones.iter().map(|z| Some(match z.id {
+            "before" => [200.0, 0.0, 250.0, 50.0],
+            "early" => [0.0, 0.0, 50.0, 50.0],
+            "late" => [0.0, 60.0, 50.0, 110.0],
+            _ => [300.0, 0.0, 350.0, 50.0],
+        })).collect();
+        let cut = vec![None; scene.instrs.len()];
+        let mut w = Walking::default();
+        assert_eq!(w.start(&scene, 0, &vec![true; n], &bounds, &cut, &[[0.0, 0.0, 400.0, 200.0]], 8), 2, "{names:?}");
+        let mut offered: Vec<&str> = w.zones.iter().map(|k| names[*k]).collect();
+        offered.sort_unstable();
+        assert_eq!(offered, ["early", "late"], "the group's own two, and nothing of its parent's");
+    }
+
+    #[test]
     fn a_scene_read_again_with_fewer_hints_is_not_walked_and_leaves_nothing_to_unpublish() {
         // The walking was on element 1 of a scene with two; the scene read again has none.
         let mut w = Walking { hint: Some(1), zones: vec![3], chords: vec!["a".into()], ..Walking::default() };

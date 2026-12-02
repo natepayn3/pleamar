@@ -3392,10 +3392,20 @@ impl<'a> Compiler<'a> {
         // The stretch of instructions this group is, and the `hints` born in it:
         // a `hints` element walks its group, and the group only knows where it
         // ends once everything inside has been read.
+        let entries: Vec<&'a Entry> = entries.collect();
+        // A zone that paints nothing stands at the place of the instruction after it: the
+        // last one of a group stood just past its end, outside the walk, and one written
+        // just before the group at its first place, inside it (#181). A group that is
+        // walked gets an instruction that does nothing at each edge, as a page does, so
+        // each zone counts where it is written. (Only those: every other group stays as
+        // it was.)
+        let walked = entries.iter().any(|e| matches!(e, Entry::Node(n) if matches!(n.head.first().map(|t| &t.kind), Some(TokenKind::Id(w)) if w == "hints")));
+        if walked {
+            self.page_edge();
+        }
         let opened = self.e.instrs.len();
         let first_hint = self.e.hints.len();
         self.group_depth += 1;
-        let entries: Vec<&'a Entry> = entries.collect();
         // The zones of this group that are named with `.hover` or `.pressed`
         // get their springs before anything is read: a zone goes after what it
         // lights —the press belongs to the one declared last—, so its `.hover`
@@ -3426,6 +3436,10 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        // Before its clips close: the last zone stays under the clip it was written under.
+        if walked {
+            self.page_edge();
+        }
         // A clip holds until the end of its group.
         for _ in 0..clips {
             self.e.paint(Instr::Clip(None));
@@ -3439,13 +3453,13 @@ impl<'a> Compiler<'a> {
             if h.instrs.start == 0 && h.instrs.end == 0 {
                 h.instrs = opened..closed;
                 // `except:` names zones of the group: one that names none is a slip, and it
-                // would leave out nothing without a word. (A zone that paints nothing and ends
-                // the group is placed just past it: counted as the group's.)
+                // would leave out nothing without a word. (The same stretch the walk offers:
+                // the edges above keep a zone that ends the group inside it.)
                 let unknown: Vec<String> = h
                     .except
                     .iter()
                     .filter(|e| {
-                        let named = |id: &str, at: usize| (opened..=closed).contains(&at) && id.split("#screen").next().unwrap_or(id) == e.as_str();
+                        let named = |id: &str, at: usize| (opened..closed).contains(&at) && id.split("#screen").next().unwrap_or(id) == e.as_str();
                         // Zones still waiting to be made (`candidates`) count as the made ones.
                         !self.e.zones.iter().any(|z| named(z.id, z.at)) && !self.candidates.iter().any(|z| named(&z.name, z.at))
                     })

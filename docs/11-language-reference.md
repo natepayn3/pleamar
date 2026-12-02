@@ -3,7 +3,7 @@
 **What this note is.** The complete, exact description of what the language accepts. [The language — the guide](09-language-v0.md) is the guide —read straight through, with the reason behind each thing—; this is where a doubt gets looked up. It comes from the compiler (`src/language/`), not from memory, and **it cannot fall behind without `./run-tests.sh` saying so**: its whole examples compile, and its vocabulary (§17) is compared against the one the compiler consults.
 
 ```sh
-pleamar --version                  # pleamar 0.8.0-exp.71 · language 0.15
+pleamar --version                  # pleamar 0.8.0-exp.74 · language 0.15
 pleamar --check scene.plm      # reads it, with whatever it imports; says whether it is fine, exits
 ./run-tests.sh                        # tests/*.plm, examples/*.plm and the examples in this note
 ```
@@ -2139,7 +2139,13 @@ offered in reading order, so the first letters are the ones a person sees first.
 **What it will not offer.** A zone the scene clips away —a page scrolled takes a
 whole section out of its `clip`—, one on a page asleep (`include … while`), one
 that is not active, and the ones named in `except:` (a name there that is no zone
-of the group is an error). Neither does it offer what is not in its group.
+of the group is an error). Neither does it offer what is not in its group. A zone
+counts for the group it is written in, whatever is painted after it: the last one
+of the group is offered, and one written just before the group is not (#181). A
+loose `clip` holds until the end of its group for zones as for what is painted: a
+zone written after it whose box falls outside it is out of sight, though the mouse
+still presses it. Write such a zone before the `clip`, or put the `clip` and what it
+cuts in a group of their own.
 
 **Its keys.** With `keyboard: on_demand`, the copy it walks borrows the keyboard
 for as long as it lasts and gives it back when it ends, however it ends: a chord,
