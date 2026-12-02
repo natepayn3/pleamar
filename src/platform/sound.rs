@@ -8,11 +8,18 @@
 //!
 //! What it plays: a WAV or an Ogg Vorbis file, read once and kept, and tones
 //! made here —a wave, from one pitch to another, with its rise and its fall—,
-//! which is most of what a small game needs and wants no files.
+//! which is most of what a small game needs and wants no files. And a sound
+//! that arrives as it plays (`feed`): samples handed over a little at a time,
+//! which says how many of them have sounded —the clock a video keeps to—.
+//!
+//! Where it goes: on Linux, the sound server, spoken to directly; on Windows,
+//! WASAPI through `cpal`, which converts what is sent to what the device takes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,8 +89,75 @@ pub struct Tone {
     pub duty: f32,
 }
 
+/// A sound that arrives as it plays: two channels interleaved, at `rate`, handed over
+/// with `push` and taken by the mixer as it sounds. What it has taken is `played`:
+/// the clock of whatever goes with it (a video's pictures). When nothing has come
+/// in time it is silent, and goes on from where it was when more comes.
+/// (Nothing feeds one yet: see `feed`.)
+#[allow(dead_code)]
+pub struct Feed {
+    rate: u32,
+    ring: Mutex<std::collections::VecDeque<i16>>,
+    /// The most frames it holds: what is pushed beyond that is not taken.
+    room: usize,
+    played: std::sync::atomic::AtomicU64,
+    /// Nothing more is coming (`close`), or it was stopped: it ends once what it holds has sounded.
+    closed: std::sync::atomic::AtomicBool,
+}
+
+#[allow(dead_code)]
+impl Feed {
+    /// Hands over frames (left, right, left, right…); answers how many it took,
+    /// fewer than given when it is full (the rest are to be given again later).
+    pub fn push(&self, stereo: &[i16]) -> usize {
+        let mut ring = self.ring.lock().unwrap();
+        let frames = (stereo.len() / 2).min(self.room.saturating_sub(ring.len() / 2));
+        ring.extend(&stereo[..frames * 2]);
+        frames
+    }
+
+    /// How many frames have sounded since it started, at its own rate.
+    pub fn played(&self) -> u64 {
+        self.played.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many are waiting to sound.
+    pub fn queued(&self) -> usize {
+        self.ring.lock().unwrap().len() / 2
+    }
+
+    /// No more is coming: it ends when what it holds has sounded.
+    pub fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether it is closed, or was stopped (`sound::stop`): the one feeding it can stop too.
+    pub fn closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Copies the first `frames` it holds (or as many as there are) after what `into` has.
+    fn peek(&self, frames: usize, into: &mut Vec<i16>) {
+        let ring = self.ring.lock().unwrap();
+        into.extend(ring.iter().take(frames * 2));
+    }
+
+    fn consume(&self, frames: usize) {
+        let mut ring = self.ring.lock().unwrap();
+        let n = (frames * 2).min(ring.len());
+        ring.drain(..n);
+        self.played.fetch_add((n / 2) as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What a voice plays: a sound read whole, or one that arrives as it plays.
+enum Source {
+    Clip(Arc<Clip>),
+    Feed(Arc<Feed>),
+}
+
 enum Order {
-    Play(u32, Arc<Clip>, How),
+    Play(u32, Source, How),
     /// `None`: everything.
     Stop(Option<u32>),
     Volume(f32),
@@ -91,7 +165,7 @@ enum Order {
 
 struct Voice {
     id: u32,
-    clip: Arc<Clip>,
+    source: Source,
     /// Where it is in the clip, in its frames, and how many it moves on for each one sent.
     at: f64,
     step: f64,
@@ -153,6 +227,26 @@ pub fn tone(t: &Tone, how: How) -> u32 {
     start(Arc::new(synth(t)), how)
 }
 
+/// A sound that arrives as it plays, at `rate` (two channels): answers its number, to stop it
+/// by, and where to hand it its samples. It holds up to `seconds` of them. Nothing calls it
+/// yet: it is what a video's sound will be played with, and what keeps its pictures in time.
+#[allow(dead_code)]
+pub fn feed(rate: u32, seconds: f32, how: How) -> (u32, Arc<Feed>) {
+    let f = Arc::new(Feed {
+        rate: rate.clamp(1000, 384_000),
+        ring: Mutex::new(std::collections::VecDeque::new()),
+        room: (seconds.clamp(0.05, 60.0) * rate as f32) as usize,
+        played: Default::default(),
+        closed: Default::default(),
+    });
+    let id = with_mixer(|m| {
+        m.next += 1;
+        let _ = m.orders.send(Order::Play(m.next, Source::Feed(f.clone()), how));
+        m.next
+    });
+    (id, f)
+}
+
 pub fn stop(id: Option<u32>) {
     if let Some(m) = MIXER.lock().unwrap().as_ref() {
         let _ = m.orders.send(Order::Stop(id));
@@ -167,7 +261,7 @@ pub fn volume(v: f32) {
 fn start(clip: Arc<Clip>, how: How) -> u32 {
     with_mixer(|m| {
         m.next += 1;
-        let _ = m.orders.send(Order::Play(m.next, clip, how));
+        let _ = m.orders.send(Order::Play(m.next, Source::Clip(clip), how));
         m.next
     })
 }
@@ -320,15 +414,17 @@ fn run(orders: Receiver<Order>) {
 
 fn take(voices: &mut Vec<Voice>, loud: &mut f32, o: Order) {
     match o {
-        Order::Play(id, clip, how) => {
-            if clip.samples.len() < 2 {
-                return;
-            }
+        Order::Play(id, source, how) => {
+            let rate = match &source {
+                Source::Clip(clip) if clip.samples.len() < 2 => return,
+                Source::Clip(clip) => clip.rate,
+                Source::Feed(f) => f.rate,
+            };
             let wait = (how.delay.clamp(0.0, LONGEST_DELAY) * RATE as f32) as usize;
             // Only what sounds counts towards the voices; what waits, towards its own limit.
             if wait == 0 && voices.iter().filter(|v| v.wait == 0).count() >= VOICES {
                 if let Some(first) = voices.iter().position(|v| v.wait == 0) {
-                    voices.remove(first);
+                    end(voices.remove(first));
                 }
             }
             if wait > 0 && voices.iter().filter(|v| v.wait > 0).count() >= WAITING {
@@ -337,37 +433,75 @@ fn take(voices: &mut Vec<Voice>, loud: &mut f32, o: Order) {
             // The same loudness whichever side it is on: what one loses the other gains.
             let angle = (how.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
             let v = how.volume.clamp(0.0, 4.0) * std::f32::consts::SQRT_2;
-            voices.push(Voice { id, at: 0.0, step: clip.rate as f64 / RATE as f64 * how.pitch.clamp(0.05, 16.0) as f64, left: v * angle.cos(), right: v * angle.sin(), repeats: how.repeats, wait, clip });
+            voices.push(Voice { id, at: 0.0, step: rate as f64 / RATE as f64 * how.pitch.clamp(0.05, 16.0) as f64, left: v * angle.cos(), right: v * angle.sin(), repeats: how.repeats, wait, source });
         }
-        Order::Stop(Some(id)) => voices.retain(|v| v.id != id),
-        Order::Stop(None) => voices.clear(),
+        Order::Stop(Some(id)) => voices.extract_if(.., |v| v.id == id).for_each(end),
+        Order::Stop(None) => voices.drain(..).for_each(end),
         Order::Volume(v) => *loud = v,
+    }
+}
+
+/// A voice that stops sounding: a sound arriving is told, so whoever feeds it stops too.
+fn end(v: Voice) {
+    if let Source::Feed(f) = &v.source {
+        f.close();
     }
 }
 
 /// Fills `out` (bytes: left and right, 16 bits each) with what is sounding.
 fn mix(voices: &mut Vec<Voice>, loud: f32, out: &mut [u8]) {
     let mut sum = vec![(0.0f32, 0.0f32); out.len() / 4];
+    let mut window: Vec<i16> = Vec::new();
     for v in voices.iter_mut() {
         // What waits starts inside this stretch, or does not sound in it at all.
         let skip = v.wait.min(sum.len());
         v.wait -= skip;
-        let frames = v.clip.samples.len() / 2;
-        let s = &v.clip.samples;
-        for (l, r) in sum[skip..].iter_mut() {
-            if v.at >= frames as f64 {
-                if !v.repeats {
-                    break;
+        let stretch = &mut sum[skip..];
+        match &v.source {
+            Source::Clip(clip) => {
+                let frames = clip.samples.len() / 2;
+                let s = &clip.samples;
+                for (l, r) in stretch.iter_mut() {
+                    if v.at >= frames as f64 {
+                        if !v.repeats {
+                            break;
+                        }
+                        v.at %= frames as f64;
+                    }
+                    // Between one sample and the next, in proportion.
+                    let k = v.at as usize;
+                    let next = if k + 1 < frames { k + 1 } else if v.repeats { 0 } else { k };
+                    let f = (v.at - k as f64) as f32;
+                    *l += (s[k * 2] as f32 * (1.0 - f) + s[next * 2] as f32 * f) * v.left;
+                    *r += (s[k * 2 + 1] as f32 * (1.0 - f) + s[next * 2 + 1] as f32 * f) * v.right;
+                    v.at += v.step;
                 }
-                v.at %= frames as f64;
             }
-            // Between one sample and the next, in proportion.
-            let k = v.at as usize;
-            let next = if k + 1 < frames { k + 1 } else if v.repeats { 0 } else { k };
-            let f = (v.at - k as f64) as f32;
-            *l += (s[k * 2] as f32 * (1.0 - f) + s[next * 2] as f32 * f) * v.left;
-            *r += (s[k * 2 + 1] as f32 * (1.0 - f) + s[next * 2 + 1] as f32 * f) * v.right;
-            v.at += v.step;
+            // What has come so far, as far as this stretch reaches (and one more frame, to
+            // lean on between two); what it got through is taken out after.
+            Source::Feed(feed) => {
+                window.clear();
+                feed.peek((v.at + stretch.len() as f64 * v.step) as usize + 2, &mut window);
+                let frames = window.len() / 2;
+                let last = feed.closed();
+                let s = &window;
+                for (l, r) in stretch.iter_mut() {
+                    let k = v.at as usize;
+                    // Nothing more yet: silence until it comes, from where it was. Its last
+                    // frame waits for the next one to lean on, unless no more is coming.
+                    if k + 1 >= frames && !(last && k < frames) {
+                        break;
+                    }
+                    let next = (k + 1).min(frames - 1);
+                    let f = (v.at - k as f64) as f32;
+                    *l += (s[k * 2] as f32 * (1.0 - f) + s[next * 2] as f32 * f) * v.left;
+                    *r += (s[k * 2 + 1] as f32 * (1.0 - f) + s[next * 2 + 1] as f32 * f) * v.right;
+                    v.at += v.step;
+                }
+                let used = (v.at as usize).min(frames);
+                feed.consume(used);
+                v.at -= used as f64;
+            }
         }
     }
     // Too many at once does not crackle: past three quarters it is eased into the top.
@@ -380,7 +514,10 @@ fn mix(voices: &mut Vec<Voice>, loud: f32, out: &mut [u8]) {
         frame[..2].copy_from_slice(&ease(l).to_le_bytes());
         frame[2..].copy_from_slice(&ease(r).to_le_bytes());
     }
-    voices.retain(|v| v.repeats || v.wait > 0 || v.at < (v.clip.samples.len() / 2) as f64);
+    voices.retain(|v| match &v.source {
+        Source::Clip(clip) => v.repeats || v.wait > 0 || v.at < (clip.samples.len() / 2) as f64,
+        Source::Feed(f) => !f.closed() || f.queued() > 0,
+    });
 }
 
 /// One stream to the server, fed each time it asks, until there has been
@@ -460,9 +597,88 @@ fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> 
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The same through WASAPI (`cpal`): the device asks on a thread of its own, which mixes there;
+/// this one hands it the orders, and lets it go after a while with nothing to play. Asked for
+/// what everything is mixed at (48 kHz, two channels of 16 bits): Windows converts it to what
+/// the device takes.
+#[cfg(windows)]
+fn stream(orders: &Receiver<Order>, voices: &mut Vec<Voice>, loud: &mut f32) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::mpsc::RecvTimeoutError;
+    let device = cpal::default_host().default_output_device().ok_or("there is no sound output")?;
+    let config = cpal::StreamConfig { channels: 2, sample_rate: RATE, buffer_size: cpal::BufferSize::Fixed((RATE as f32 * LATENCY.as_secs_f32() / 2.0) as u32) };
+    let shared = Arc::new(Mutex::new((std::mem::take(voices), *loud)));
+    let failed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let build = |config: cpal::StreamConfig| {
+        let (mixing, broke) = (shared.clone(), failed.clone());
+        let mut bytes: Vec<u8> = Vec::new();
+        device.build_output_stream::<i16, _, _>(
+            config,
+            move |data: &mut [i16], _| {
+                bytes.clear();
+                bytes.resize(data.len() * 2, 0);
+                let mut m = mixing.lock().unwrap();
+                let (voices, loud) = &mut *m;
+                mix(voices, *loud, &mut bytes);
+                drop(m);
+                for (d, b) in data.iter_mut().zip(bytes.chunks_exact(2)) {
+                    *d = i16::from_le_bytes([b[0], b[1]]);
+                }
+            },
+            move |e| {
+                broke.lock().unwrap().get_or_insert(e.to_string());
+            },
+            Some(Duration::from_secs(5)),
+        )
+    };
+    // A device that will not take the size asked for takes its own.
+    let made = build(config.clone()).or_else(|_| build(cpal::StreamConfig { buffer_size: cpal::BufferSize::Default, ..config }));
+    let give_back = |voices: &mut Vec<Voice>, loud: &mut f32| {
+        let mut m = shared.lock().unwrap();
+        *voices = std::mem::take(&mut m.0);
+        *loud = m.1;
+    };
+    let out = match made {
+        Ok(s) => s,
+        Err(e) => {
+            give_back(voices, loud);
+            return Err(e.to_string());
+        }
+    };
+    if let Err(e) = out.play() {
+        give_back(voices, loud);
+        return Err(e.to_string());
+    }
+    let mut quiet_since: Option<Instant> = None;
+    let result = loop {
+        match orders.recv_timeout(Duration::from_millis(250)) {
+            Ok(o) => {
+                let mut m = shared.lock().unwrap();
+                let (voices, loud) = &mut *m;
+                take(voices, loud, o);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break Ok(()),
+        }
+        if let Some(e) = failed.lock().unwrap().take() {
+            break Err(e);
+        }
+        let empty = shared.lock().unwrap().0.is_empty();
+        match (empty, quiet_since) {
+            (false, _) => quiet_since = None,
+            (true, None) => quiet_since = Some(Instant::now()),
+            (true, Some(t)) if t.elapsed() > IDLE => break Ok(()),
+            _ => {}
+        }
+    };
+    drop(out);
+    give_back(voices, loud);
+    result
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn stream(_: &Receiver<Order>, _: &mut Vec<Voice>, _: &mut f32) -> Result<(), String> {
-    let _ = (LATENCY, IDLE, mix as fn(&mut Vec<Voice>, f32, &mut [u8]), TryRecvError::Empty);
+    let _ = (LATENCY, IDLE, mix as fn(&mut Vec<Voice>, f32, &mut [u8]));
     Err("playing sound is not written for this system yet".into())
 }
 
@@ -517,8 +733,8 @@ mod tests {
         let clip = Arc::new(Clip { rate: RATE, samples: vec![1000; 8] });
         let mut voices = Vec::new();
         let mut loud = 1.0;
-        take(&mut voices, &mut loud, Order::Play(1, clip.clone(), How::default()));
-        take(&mut voices, &mut loud, Order::Play(2, clip, How { repeats: true, ..Default::default() }));
+        take(&mut voices, &mut loud, Order::Play(1, Source::Clip(clip.clone()), How::default()));
+        take(&mut voices, &mut loud, Order::Play(2, Source::Clip(clip), How { repeats: true, ..Default::default() }));
         let mut out = vec![0u8; 4 * 6];
         mix(&mut voices, loud, &mut out);
         // The first four frames, both; the last two, only the one that repeats.
@@ -536,7 +752,7 @@ mod tests {
         let mut voices = Vec::new();
         let mut loud = 1.0;
         // Three frames late: silence, then its four frames, then silence again.
-        take(&mut voices, &mut loud, Order::Play(1, clip.clone(), How { delay: 3.0 / RATE as f32, ..Default::default() }));
+        take(&mut voices, &mut loud, Order::Play(1, Source::Clip(clip.clone()), How { delay: 3.0 / RATE as f32, ..Default::default() }));
         let mut out = vec![0u8; 4 * 5];
         mix(&mut voices, loud, &mut out);
         let at = |out: &[u8], k: usize| i16::from_le_bytes([out[k * 4], out[k * 4 + 1]]);
@@ -547,12 +763,61 @@ mod tests {
         assert!(voices.is_empty());
         // A whole tune waiting does not push out what is sounding.
         for id in 0..VOICES as u32 {
-            take(&mut voices, &mut loud, Order::Play(id, clip.clone(), How { repeats: true, ..Default::default() }));
+            take(&mut voices, &mut loud, Order::Play(id, Source::Clip(clip.clone()), How { repeats: true, ..Default::default() }));
         }
         for id in 100..300 {
-            take(&mut voices, &mut loud, Order::Play(id, clip.clone(), How { delay: 1.0, ..Default::default() }));
+            take(&mut voices, &mut loud, Order::Play(id, Source::Clip(clip.clone()), How { delay: 1.0, ..Default::default() }));
         }
         assert_eq!(voices.len(), VOICES + 200);
         assert!(voices.iter().any(|v| v.id == 0));
+    }
+
+    fn fed(rate: u32, seconds: f32) -> Arc<Feed> {
+        Arc::new(Feed { rate, ring: Mutex::new(Default::default()), room: (seconds * rate as f32) as usize, played: Default::default(), closed: Default::default() })
+    }
+
+    #[test]
+    fn a_sound_that_arrives_plays_what_came_waits_for_more_and_counts_what_sounded() {
+        let at = |out: &[u8], k: usize| i16::from_le_bytes([out[k * 4], out[k * 4 + 1]]);
+        let f = fed(RATE, 0.001);
+        // It holds what it has room for (48 frames), no more.
+        assert_eq!(f.push(&vec![1000; 2 * 100]), 48);
+        assert_eq!(f.push(&[1000, 1000]), 0);
+        let mut voices = Vec::new();
+        let mut loud = 1.0;
+        take(&mut voices, &mut loud, Order::Play(1, Source::Feed(f.clone()), How::default()));
+        let mut out = vec![0u8; 4 * 40];
+        mix(&mut voices, loud, &mut out);
+        assert!(at(&out, 0) > 0 && at(&out, 39) > 0);
+        assert_eq!(f.played(), 40);
+        assert_eq!(f.queued(), 8);
+        // Seven more can sound (the last waits for one after it to lean on), then silence: it
+        // stays, waiting, and goes on from where it was when more comes.
+        mix(&mut voices, loud, &mut out);
+        assert!(at(&out, 6) > 0 && at(&out, 7) == 0 && at(&out, 39) == 0);
+        assert_eq!((f.played(), voices.len()), (47, 1));
+        assert_eq!(f.push(&vec![-1000; 2 * 10]), 10);
+        mix(&mut voices, loud, &mut out);
+        assert!(at(&out, 0) > 0 && at(&out, 2) < 0);
+        // Closed, what it holds sounds to the end and it goes.
+        f.close();
+        mix(&mut voices, loud, &mut out);
+        assert_eq!(f.played(), 58);
+        assert!(voices.is_empty());
+    }
+
+    #[test]
+    fn a_sound_that_arrives_at_another_rate_is_heard_at_its_own_and_a_stop_tells_its_feeder() {
+        // At half the rate, each frame given lasts two sent.
+        let f = fed(RATE / 2, 1.0);
+        f.push(&vec![500; 2 * 100]);
+        let mut voices = Vec::new();
+        let mut loud = 1.0;
+        take(&mut voices, &mut loud, Order::Play(7, Source::Feed(f.clone()), How::default()));
+        let mut out = vec![0u8; 4 * 100];
+        mix(&mut voices, loud, &mut out);
+        assert_eq!(f.played(), 50);
+        take(&mut voices, &mut loud, Order::Stop(Some(7)));
+        assert!(voices.is_empty() && f.closed());
     }
 }

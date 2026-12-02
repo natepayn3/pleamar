@@ -65,6 +65,9 @@ xkeysym = "0.2"
 # leaving without the libraries' exit handlers (`leave`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+# Sound on Windows: the mixer's output and the microphone, through WASAPI (Rust, on the
+# `windows` crate). Linux speaks to its sound server itself (`pulseaudio`, below).
+cpal = { version = "0.18", default-features = false }
 
 # What belongs to each system, only on that system. The core depends on none of this.
 [target.'cfg(target_os = "linux")'.dependencies]
