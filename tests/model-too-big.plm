@@ -1,5 +1,5 @@
-// expect: error «this model unfolds more than 4096 records»
+// expect: error «this model declares 20200 records across its lists»
 scene X {
     surface { size: 10, 10 }
-    model big max 100 { a: text; list inner max 100 { b: text } }
+    model big max 200 { a: text; list inner max 100 { b: text } }
 }

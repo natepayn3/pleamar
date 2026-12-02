@@ -318,7 +318,14 @@ fn args(given: Vec<String>) -> Args {
                         }
                         // The big lists that make their rows as they grow (`language::rows`).
                         if !e.rows.cut.is_empty() {
-                            let said: Vec<String> = e.rows.cut.iter().map(|r| format!("{} {} of {}", r.model, r.made, r.capacity)).collect();
+                            // A list inside a record once, for every record: `said.*.opts 4 of 12`.
+                            let mut said: Vec<String> = Vec::new();
+                            for r in &e.rows.cut {
+                                let line = format!("{} {} of {}", r.asked, r.made, r.capacity);
+                                if !said.contains(&line) {
+                                    said.push(line);
+                                }
+                            }
                             println!("rows   · made at first, more as the list grows (PLEAMAR_ROWS=all makes them all): {}", said.join(", "));
                         }
                         if errors.is_empty() {

@@ -210,7 +210,7 @@ It comes up where the scene asks; `--screen NAME` puts it on another monitor. Th
 All of them are in [Known limitations](08-limitations.md), each with its plan. The ones closest to this note:
 
 - **A surface does not grow with what it holds** (S1): its size is the scene's, so a shadow or a panel that outgrows it is cut, and the renderer says so while it runs.
-- **Copies are expanded at load time** (G12): a model unfolds its `max` records, and a list of thousands is a window the scene declares; copies that are born and die on their own are still to come.
+- **Copies are expanded at load time** (G12): a model declares its `max` records, and a list of thousands is a window the scene declares; copies that are born and die on their own are still to come. What a `for` draws of a big model, or of a list inside its records, is made as the list reaches it: the scene is read again with more rows when it grows past them (`docs/design-rows-made.md`).
 - **On Windows and macOS the springs move by when each frame is made** (P9): on Wayland they move by when it will be seen, from `wp_presentation`. And **one frame in ~400 drops to 33 ms** (P10), not investigated.
 - **Presenting a frame costs ~0.5 ms of CPU whatever it draws** (P11).
 - A group with opacity inside another one gets no layer of its own: it multiplies (P4). With a different scale on each axis, the smoothing of the edge is approximate (P5). The gradient and the light live in the group's space, not in the shape's (P6).

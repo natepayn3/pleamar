@@ -1,0 +1,25 @@
+// expect: ok
+// A chat's model whose records carry lists for the few that need them: 160 × (1 + 3 + 12 + 3 + 16)
+// is 5600 records declared, past the 4096 that was the ceiling (exp.67). Each record's fields are
+// facts and texts; what a `for` draws of a list inside a record is made as the lists reach it.
+scene ManyRecords {
+    surface { size: 320, 320 }
+    model said max 160 { id: number; text: text
+        list pics max 3 { name: text }
+        list opts max 12 { t: text; on: bool }
+        list qf max 3 { t: text; v: text }
+        list qr max 16 { k: text; v: text } }
+    column { at: 10, 10; gap: 4
+        for m in said key m.id {
+            column { gap: 2
+                text m.text { width: 280; size: 12; color: #ffffff }
+                for o in m.opts {
+                    text o.t { size: 11; color: if(o.on, #ffffff, #888888) }
+                }
+                for r in m.qr {
+                    text "{r.k}: {r.v}" { width: 280; size: 11; color: #ffffff }
+                }
+            }
+        }
+    }
+}

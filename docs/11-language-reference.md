@@ -3,7 +3,7 @@
 **What this note is.** The complete, exact description of what the language accepts. [The language — the guide](09-language-v0.md) is the guide —read straight through, with the reason behind each thing—; this is where a doubt gets looked up. It comes from the compiler (`src/language/`), not from memory, and **it cannot fall behind without `./run-tests.sh` saying so**: its whole examples compile, and its vocabulary (§17) is compared against the one the compiler consults.
 
 ```sh
-pleamar --version                  # pleamar 0.8.0-exp.67 · language 0.14
+pleamar --version                  # pleamar 0.8.0-exp.68 · language 0.14
 pleamar --check scene.plm      # reads it, with whatever it imports; says whether it is fine, exits
 ./run-tests.sh                        # tests/*.plm, examples/*.plm and the examples in this note
 ```
@@ -354,7 +354,7 @@ for m in menu { …  for it in m.items { text it.label { … } } }
 
 **Who each record is: `key`.** `for m in said key m.id` walks the model by identity: a record keeps the copy it got while it is in the list —its springs, its hover, what it has open stay with it— and a new one takes the first copy left free. In a `column` or a `row` each copy goes to its record's place, after what the records before it take —each as long as it is—, so with the layout's spring (`column feed ~quick`) taking the first away moves the others up instead of changing what each one says. `m.index` is the record's place. The key is a field of the model's own records (a number or a text the logic keeps unique), and a model has one.
 
-An inner list is walked with `for it in m.items`, and it has its `m.items.count` and its `m.items.total`. **`list children max 6 depth 2`**, with no block, are records like the outer one, nested inside each other down to that depth (1 to 6): a tree, like the menu of an application. It is walked with as many `for` as levels are to be shown. Everything unfolds on load: 8 × 6 is 48 records, and the ceiling across all the lists of a model is 4096.
+An inner list is walked with `for it in m.items`, and it has its `m.items.count` and its `m.items.total`. **`list children max 6 depth 2`**, with no block, are records like the outer one, nested inside each other down to that depth (1 to 6): a tree, like the menu of an application. It is walked with as many `for` as levels are to be shown. Every record is declared on load —8 × 6 is 48 records, each field of each one a fact or a text, filled or not, about a hundred bytes each—, and a model declares 16384 at most across all its lists. **What is drawn of a list inside a record is made as it is filled:** read from a file, when a model holds more than 64 records of that list (`said max 160` with `list opts max 12` is 1920), a `for o in m.opts` makes its first 4 rows in every record, and when one record's list goes past them the scene is read again with more —twice as many, or as many as it has— in every record, as a big model's own list does. So a `max` inside a record can be what the longest list needs: records whose lists are empty cost their facts, not their drawing. `--check` says which: `said.*.opts 4 of 12`; `PLEAMAR_ROWS=all` makes them all.
 
 **Services, with no logic.** `service` asks the system for something by its name and says which of the fields that service brings it wants. Each field is an ordinary fact or text —of whatever type it is given— with the name in front, and it fills itself whenever the system reports something:
 

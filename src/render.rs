@@ -1068,22 +1068,20 @@ pub fn run(
                     rows_since = None;
                 }
                 None => {
-                    for r in &scene.rows.cut {
-                        let count_name = format!("{}.count", r.model);
-                        let asked = incoming
-                            .iter()
-                            .filter_map(|m| match m {
-                                ToRender::Fact(n, v) if *n == count_name => Some(v.max(0.0) as usize),
-                                _ => None,
-                            })
-                            .max();
-                        let over = asked.is_some_and(|n| n > r.made);
-                        if !over && !rows_holding.contains_key(&r.model) {
-                            continue;
+                    // A list's `count` said past its rows (`said.count`, or a record's list:
+                    // `said.3.opts.count`): that list is held from now on.
+                    for m in &incoming {
+                        let ToRender::Fact(n, v) = m else { continue };
+                        let Some(&i) = n.strip_suffix(".count").and_then(|list| scene.rows.lists.get(list)) else { continue };
+                        let r = &scene.rows.cut[i];
+                        let asked = v.max(0.0) as usize;
+                        if asked > r.made || rows_holding.contains_key(&r.model) {
+                            let e = rows_holding.entry(r.model.clone()).or_insert(0);
+                            *e = (*e).max(asked);
                         }
-                        let e = rows_holding.entry(r.model.clone()).or_insert(0);
-                        *e = (*e).max(asked.unwrap_or(0));
-                        let (mine, rest): (Vec<ToRender>, Vec<ToRender>) = std::mem::take(&mut incoming).into_iter().partition(|m| of_model(m, &r.model));
+                    }
+                    if !rows_holding.is_empty() {
+                        let (mine, rest): (Vec<ToRender>, Vec<ToRender>) = std::mem::take(&mut incoming).into_iter().partition(|m| rows_holding.keys().any(|model| of_model(m, model)));
                         rows_held.extend(mine);
                         incoming = rest;
                         rows_since.get_or_insert_with(crate::clock::now);
@@ -2389,7 +2387,7 @@ pub fn run(
         if !scene.rows.cut.is_empty() {
             let count_of = |r: &crate::scene::RowsMade| {
                 let said = facts.get(r.count.0 as usize).copied().unwrap_or(0.0).max(0.0) as usize;
-                said.max(rows_holding.get(&r.model).copied().unwrap_or(0))
+                if rows_holding.is_empty() { said } else { said.max(rows_holding.get(&r.model).copied().unwrap_or(0)) }
             };
             crate::scenes::from_file::grow_rows(&scene, &count_of, &op.to_self, &to_logic);
         }

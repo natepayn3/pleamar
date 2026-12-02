@@ -12,6 +12,13 @@
 //! past `count` is not there (`show`, its zones and its rules asleep), so it was only memory.
 //! `PLEAMAR_ROWS=all` makes every row, as before (the same compiled scene: what
 //! `examples/scene-fingerprint.rs` compares); `PLEAMAR_ROWS=N` makes N at first.
+//!
+//! A list inside a record (`list opts max 12` in `model said max 160`) is the same, once per
+//! record: a `for o in m.opts` makes the first `INNER_FIRST` rows of it in every record, when
+//! the model holds more than `CUT_ABOVE` records of that list (160 × 12). Its rows are asked
+//! for by the list in every record (`said.*.opts`), not record by record: a record's rows are
+//! read once or twice and stamped onto the others (`stamp`), so every record makes as many.
+//! When one record's list goes past them, every record's grows (`grown_inner`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -21,6 +28,9 @@ use std::sync::Mutex;
 pub const FIRST: usize = 48;
 /// A model of this many records or fewer always has all its rows made: it is not worth a second reading.
 pub const CUT_ABOVE: usize = 64;
+/// Rows made at first of a list inside a record, in every record (when the model holds more than
+/// `CUT_ABOVE` records of it): most records' lists are empty or short.
+pub const INNER_FIRST: usize = 4;
 
 /// What a reading of a scene may make, while it is read on this thread.
 struct Limits {
@@ -99,10 +109,39 @@ pub(crate) fn rows_for(model: &str, capacity: usize) -> usize {
     }
 }
 
+/// How many rows a `for` over a list inside a record makes in this reading: `shape` is that
+/// list in every record (`said.*.opts`, see `shape`), `capacity` its `max`, and `across` how
+/// many records of it the model holds (160 × 12).
+pub(crate) fn inner_rows_for(shape: &str, capacity: usize, across: usize) -> usize {
+    if across <= CUT_ABOVE || capacity <= INNER_FIRST {
+        return capacity;
+    }
+    let made = LIMITS.with(|l| l.borrow().as_ref().map(|l| capacity.min(INNER_FIRST.max(l.wanted.get(shape).copied().unwrap_or(0)))));
+    match made {
+        Some(n) if n < capacity => {
+            CUT.with(|c| c.set(true));
+            n
+        }
+        _ => capacity,
+    }
+}
+
+/// A list inside a record, named for every record: `said.3.opts` is `said.*.opts`, and
+/// `menu.2.children.0.children` is `menu.*.children.*.children`. None: a model's own list.
+pub fn shape(list: &str) -> Option<String> {
+    let parts: Vec<&str> = list.split('.').map(|p| if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) { "*" } else { p }).collect();
+    parts.contains(&"*").then(|| parts.join("."))
+}
+
 /// How many rows to make when a list of `count` records outgrew `made`: room to grow
 /// (twice, or sixteen more), never more than the model holds.
 pub fn grown(made: usize, count: usize, capacity: usize) -> usize {
     (made * 2).max(count + 16).min(capacity)
+}
+
+/// The same for a list inside a record, whose `max` is small: twice, or as many as it has.
+pub fn grown_inner(made: usize, count: usize, capacity: usize) -> usize {
+    (made * 2).max(count).min(capacity)
 }
 
 #[cfg(test)]
@@ -112,5 +151,17 @@ mod tests {
         assert_eq!(super::grown(48, 49, 160), 96);
         assert_eq!(super::grown(96, 150, 160), 160);
         assert_eq!(super::grown(48, 120, 600), 136);
+    }
+
+    #[test]
+    fn a_list_in_a_record_is_named_for_every_record_and_grows_to_what_it_has() {
+        assert_eq!(super::shape("said.3.opts").as_deref(), Some("said.*.opts"));
+        assert_eq!(super::shape("menu.2.children.10.children").as_deref(), Some("menu.*.children.*.children"));
+        assert_eq!(super::shape("said"), None);
+        assert_eq!(super::grown_inner(4, 5, 12), 8);
+        assert_eq!(super::grown_inner(4, 11, 12), 11);
+        assert_eq!(super::grown_inner(8, 9, 12), 12);
+        // Read with no limits (not from a file): every row.
+        assert_eq!(super::inner_rows_for("said.*.opts", 12, 160 * 12), 12);
     }
 }

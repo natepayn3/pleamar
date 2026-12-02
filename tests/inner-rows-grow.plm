@@ -1,0 +1,17 @@
+// expect: ok
+language 0.14
+// A list inside the records of a big model makes its first rows in every record, and more,
+// read again, when a record's list goes past them (`language::rows`): 80 × 12 declared, 4 made.
+scene InnerRows {
+    surface { size: 300, 100 }
+    model cards max 80 { id: number; list opts max 12 { t: text } }
+    column { at: 10, 10; gap: 10
+        for c in cards key c.id {
+            row { gap: 4
+                for o in c.opts {
+                    box { size: 16, 16; color: #ff0000 }
+                }
+            }
+        }
+    }
+}

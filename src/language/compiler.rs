@@ -403,6 +403,18 @@ pub struct Library {
 
 /// The facts every scene has, which the render sets.
 const ALWAYS: [&str; 32] = ["screen.width", "screen.height", "screen.index", "monitor.width", "monitor.height", "pointer.x", "pointer.y", "cursor.x", "cursor.y", "local.x", "local.y", "drag.dx", "drag.dy", "wheel", "wheel.x", "wheel.y", "pinch.scale", "key.ctrl", "key.shift", "key.alt", "key.super", "lock.held", "drag.over", "motion.reduced", "color.scheme", "self.maximized", "self.fullscreen", "self.active", "self.can_minimize", "self.can_maximize", "self.can_fullscreen", "input.idle"];
+
+/// The records a model declares at most, across its lists (`said max 160` with 24 records of
+/// lists inside each is 160 × 25 = 4000): each record's fields are facts and texts, ~100 bytes
+/// each in the scene, filled or not. What is drawn of them is made as the lists reach it (`rows`).
+const MOST_RECORDS: usize = 16384;
+
+/// The records a model declares: each of its own, with the records of the lists inside it.
+fn records_of(m: &Model) -> usize {
+    let inside: usize = m.fields.iter().map(|f| if let FieldType::List(l) = &f.kind { records_of(l) } else { 0 }).fold(0, usize::saturating_add);
+    m.capacity.saturating_mul(inside.saturating_add(1))
+}
+
 /// Of those, the ones worth 1 until someone says otherwise: the scene's own window is taken as
 /// having the keyboard, and as one the compositor can put away, maximize and put in full screen,
 /// until the compositor says (as a Wayland client does when it is not told: xdg-shell before 5).
@@ -718,6 +730,9 @@ struct Compiler<'a> {
     top: &'a [Entry],
     /// The arrays whose elements are arrays (`let dka[4][12]`).
     rows: JSet<String, 48>,
+    /// The lists inside records whose `for`s made only their first rows (`inner_rows_made`):
+    /// the list in every record (`said.*.opts`), the rows made and its `max`.
+    inner_cut: Vec<(String, usize, usize)>,
     /// The scope the folds of the `repeat` being hoisted are kept in, and
     /// each turn's, by `repeat`, copy and turn, for its drawing and rules.
     fold_scope: Option<usize>,
@@ -802,7 +817,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
             other => unreachable!("'{other}' is in the vocabulary, but it has no stiffness or damping"),
         })).collect(),
         under: Vec::new(), candidates: Vec::new(), zparents: vec![0], next_zparent: 1, zblock: None, rules: Vec::new(), errors: Vec::new(), declared: Vec::new(), symbols, noting: Default::default(), scratch: Default::default(), resolved_name: Default::default(), used: Default::default(), current_class: String::new(),
-        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: Default::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: Default::default(), boundary_of: Default::default(), permissions_of: Default::default(), pass: 0, next_origin: 0.0, values: Default::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: Default::default(), copies: 0, let_props: Default::default(), copy_props: Default::default(), later_copy: false, twins: Default::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: Default::default(), arrays: Default::default(), elements: Default::default(), hoisted: Default::default(), in_hoisted: 0, hoisting: None, top: &[], rows: Default::default(), fold_scope: None, turns: Default::default(), folds: Default::default(), image_sites: Default::default(), type_index: Default::default(),
+        scrolls: Vec::new(), row_scrolls: Default::default(), pending_surfaces: Vec::new(), pending_levels: Vec::new(), pending_reserves: Vec::new(), pending_zooms: Vec::new(), pending_margins: Vec::new(), pending_keyboards: Vec::new(), pending_rates: Vec::new(), hover_mentions: Default::default(), declaring_zone: false, zone_springs: Vec::new(), zone_springs_named: Default::default(), pending_anchors: Vec::new(), pending_screens: Vec::new(), files, dirs, strict_files, libraries, brought_scenes, event_fields: Default::default(), boundary_of: Default::default(), permissions_of: Default::default(), pass: 0, next_origin: 0.0, values: Default::default(), ambiguous: Default::default(), instance_children: Vec::new(), from_library: Default::default(), unrequested: Default::default(), unwatched: Default::default(), hiding_noted: Default::default(), extra_noted: Default::default(), in_letters: Default::default(), in_cursor: Default::default(), scopes: Vec::new(), components: Default::default(), copies: 0, let_props: Default::default(), copy_props: Default::default(), later_copy: false, twins: Default::default(), effects_depth: 0, in_slot: false, last_size: None, imposed_measure: None, pending_keyboard: None, prop_sites: Default::default(), arrays: Default::default(), elements: Default::default(), hoisted: Default::default(), in_hoisted: 0, hoisting: None, top: &[], rows: Default::default(), inner_cut: Vec::new(), fold_scope: None, turns: Default::default(), folds: Default::default(), image_sites: Default::default(), type_index: Default::default(),
         page_defs: Vec::new(), page_of_file: Vec::new(), page_names: Default::default(), page_parts: Default::default(), page_reach: Default::default(), open_pages: Vec::new(), stamps: Default::default(),
     };
     // Two facts that always exist: what the surface really measures. The
@@ -1302,6 +1317,7 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
     let mut seen_places = std::collections::HashSet::new();
     symbols.extend(o.used.take().into_iter().filter(|s| seen_places.insert((s.local.clone(), s.line, s.col))));
     crate::scene::settle_effects(&mut o.e.instrs);
+    o.inner_rows_cut();
     o.note_loose_clips(body);
     note("the rest", &mut laps);
     if timing {
@@ -9488,6 +9504,13 @@ impl<'a> Compiler<'a> {
         c.expect_end()?;
         let fields = self.fields_of(n, capacity)?;
         let model = Model { name: name.clone(), capacity, fields, key: None };
+        // Every record of every list is declared (its fields are facts and texts, filled or not);
+        // what is drawn of them is made as the lists reach it (`rows`). The ceiling is on those.
+        let records = records_of(&model);
+        if records > MOST_RECORDS {
+            let per = records / capacity;
+            return Err(CompileError::at(n.line, n.col, format!("this model declares {records} records across its lists ({capacity} × {per}: each record with the records of the lists inside it), and a model holds {MOST_RECORDS} at most: every record's fields are facts and texts of the scene, filled or not. Lower the model's `max` or a list's `max` (the lists inside a record are drawn only as far as they are filled, so a `max` there can be what the longest needs)")));
+        }
         let mut how_many = 0;
         self.declare_rows(&name, &model, &mut how_many).map_err(|m| CompileError::at(n.line, n.col, m))?;
         self.e.models.push(model);
@@ -9591,8 +9614,8 @@ impl<'a> Compiler<'a> {
     fn declare_rows(&mut self, prefix: &str, m: &Model, how_many: &mut usize) -> Result<(), String> {
         for k in 0..m.capacity {
             *how_many += 1;
-            if *how_many > 4096 {
-                return Err("this model unfolds more than 4096 records across its lists: lower some `max`".into());
+            if *how_many > MOST_RECORDS {
+                return Err(format!("this model declares more than {MOST_RECORDS} records across its lists: lower some `max`"));
             }
             for field in &m.fields {
                 let full_name = format!("{prefix}.{k}.{}", field.name);
@@ -9715,17 +9738,63 @@ impl<'a> Compiler<'a> {
     /// `for` makes the ones its list has reached so far (`rows`), and the scene says so.
     /// One that starts further on (`from`) is a window over its list: all of them.
     fn rows_made(&mut self, model: &str, capacity: usize, from: &Expr) -> usize {
-        if !matches!(from, Expr::K(z) if *z == 0.0) || !self.e.models.iter().any(|m| m.name == model) {
+        if !matches!(from, Expr::K(z) if *z == 0.0) {
             return capacity;
+        }
+        if !self.e.models.iter().any(|m| m.name == model) {
+            return self.inner_rows_made(model, capacity);
         }
         let made = super::rows::rows_for(model, capacity);
         if made < capacity {
             let Some(count) = self.facts.get(&format!("{model}.count")).copied() else { return capacity };
             if !self.e.rows.cut.iter().any(|r| r.model == model) {
-                self.e.rows.cut.push(crate::scene::RowsMade { model: model.to_owned(), count, made, capacity });
+                self.e.rows.cut.push(crate::scene::RowsMade { model: model.to_owned(), asked: model.to_owned(), count, made, capacity });
             }
         }
         made
+    }
+
+    /// A `for` over a list inside a record (`for o in m.opts`, `said.3.opts`): its first rows
+    /// when the model holds many records of it (`rows::inner_rows_for`), as many in every record,
+    /// noted by the list in every record (`said.*.opts`). `inner_rows_cut` puts each record's
+    /// list in `Scene::rows` when the scene is read.
+    fn inner_rows_made(&mut self, list: &str, capacity: usize) -> usize {
+        let Some(shape) = super::rows::shape(list) else { return capacity };
+        // How many records of this list the model holds: the `max` of every list it is in.
+        let mut across = capacity;
+        let parts: Vec<&str> = list.split('.').collect();
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 && p.bytes().all(|b| b.is_ascii_digit()) {
+                across = across.saturating_mul(self.models.get(&parts[..i].join(".")).copied().unwrap_or(1));
+            }
+        }
+        let made = super::rows::inner_rows_for(&shape, capacity, across);
+        if made < capacity && !self.inner_cut.iter().any(|(s, _, _)| *s == shape) {
+            self.inner_cut.push((shape, made, capacity));
+        }
+        made
+    }
+
+    /// Every record's list of a list whose `for`s made only its first rows, in `Scene::rows`
+    /// (`said.0.opts` … `said.159.opts`, each with its `count`), and every list there by name.
+    fn inner_rows_cut(&mut self) {
+        for (shape, made, capacity) in std::mem::take(&mut self.inner_cut) {
+            // `said.*.opts` → `said.0.opts`, …: each `*` is a record of the list before it.
+            let mut lists = vec![String::new()];
+            for p in shape.split('.') {
+                lists = if p == "*" {
+                    lists.iter().flat_map(|l| (0..self.models.get(l).copied().unwrap_or(0)).map(move |k| format!("{l}.{k}"))).collect()
+                } else {
+                    lists.into_iter().map(|l| if l.is_empty() { p.to_owned() } else { format!("{l}.{p}") }).collect()
+                };
+            }
+            for list in lists {
+                if let Some(count) = self.facts.get(&format!("{list}.count")).copied() {
+                    self.e.rows.cut.push(crate::scene::RowsMade { model: list, asked: shape.clone(), count, made, capacity });
+                }
+            }
+        }
+        self.e.rows.lists = self.e.rows.cut.iter().enumerate().map(|(i, r)| (r.model.clone(), i)).collect();
     }
 
     /// A loose `for`, outside a stack: each iteration is painted where it says, if it exists.

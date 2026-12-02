@@ -81,10 +81,14 @@ pub fn grow_rows(scene: &Scene, count_of: &dyn Fn(&RowsMade) -> usize, to_render
     for r in &scene.rows.cut {
         let count = count_of(r);
         if count > r.made {
-            let rows = crate::language::rows::grown(r.made, count, r.capacity);
+            // A list inside a record (`said.3.opts`) is asked for in every record (`said.*.opts`).
+            let rows = if r.asked == r.model { crate::language::rows::grown(r.made, count, r.capacity) } else { crate::language::rows::grown_inner(r.made, count, r.capacity) };
             // Asked for already (its reading is on its way, or failed): not again.
-            if crate::language::rows::wanted(path, &r.model) < rows {
-                more.push((r.model.clone(), rows));
+            if crate::language::rows::wanted(path, &r.asked) < rows {
+                match more.iter_mut().find(|(m, _)| *m == r.asked) {
+                    Some((_, n)) => *n = (*n).max(rows),
+                    None => more.push((r.asked.clone(), rows)),
+                }
             }
         }
     }
@@ -1375,10 +1379,143 @@ scene Headed {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One reading with more rows at a time (`GROWING`): the tests that grow take turns.
+    static GROWING_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const INNER: &str = "scene Inner {
+    surface { size: 320, 320 }
+    model said max 100 { id: number; text: text
+        list opts max 12 { t: text; on: bool }
+        list qr max 16 { k: text; v: text }
+        list pics max 3 { name: text } }
+    model menu max 8 { label: text; list children max 6 depth 2 }
+    column chat { at: 10, 10; view: 300, 300; gap: 4; stick: end
+        for m in said key m.id {
+            column bub { padding: 8; gap: 4
+                text m.text { width: 280; size: 12; color: #ffffff }
+                row { gap: 4; show: m.opts.count > 0
+                    for o in m.opts {
+                        group { size: 40, 20
+                            zone box ob { from: 0, 0; size: 40, 20; label: o.t }
+                            box { from: 0, 0; size: 40, 20; color: if(o.on, #ffffff, #333333) }
+                        }
+                    }
+                }
+                for r in m.qr {
+                    text \"{r.k}: {r.v}\" { width: 280; size: 11; color: #ffffff }
+                }
+                row { gap: 4
+                    for a in m.pics {
+                        text a.name { size: 10; color: #ffffff }
+                    }
+                }
+            }
+        }
+    }
+    column tree { at: 10, 10; gap: 2
+        for a in menu {
+            text a.label { size: 12; color: #ffffff }
+            for b in a.children {
+                text b.label { size: 11; color: #ffffff }
+                for c in b.children {
+                    group { size: 100, 12
+                        zone box leaf { from: 0, 0; size: 100, 12; label: c.label }
+                    }
+                }
+            }
+        }
+    }
+}
+";
+
+    /// A list inside the records of a big model makes its first rows in every record, a tree's
+    /// deepest level too, and read with all of them it is the scene read as before.
+    #[test]
+    fn a_list_in_a_record_makes_its_first_rows_in_every_record_and_all_when_asked() {
+        let dir = std::env::temp_dir().join(format!("pleamar-rows-inner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inner.plm");
+        std::fs::write(&path, INNER).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let (lazy, _) = super::read_file(&path).unwrap();
+        let (all, _) = crate::language::read_file(&path).unwrap();
+        let first = crate::language::rows::FIRST;
+        let inner = crate::language::rows::INNER_FIRST;
+        let mut cut: Vec<(&str, usize, usize, usize)> = Vec::new();
+        for r in &lazy.rows.cut {
+            match cut.iter_mut().find(|c| c.0 == r.asked) {
+                Some(c) => c.3 += 1,
+                None => cut.push((r.asked.as_str(), r.made, r.capacity, 1)),
+            }
+        }
+        // The model's own rows; each record's `opts` and `qr`, all 100 of them (`pics`, of 3, whole);
+        // the tree's deepest level (8 × 6 × 6 records), not the one above (8 × 6).
+        cut.sort();
+        assert_eq!(cut, vec![("menu.*.children.*.children", inner, 6, 48), ("said", first, 100, 1), ("said.*.opts", inner, 12, 100), ("said.*.qr", inner, 16, 100)]);
+        assert_eq!(lazy.rows.lists.len(), lazy.rows.cut.len());
+        assert_eq!(lazy.rows.cut[lazy.rows.lists["said.7.opts"]].model, "said.7.opts");
+        let zones = |s: &crate::scene::Scene, z: &str| s.zones.iter().filter(|x| x.id.starts_with(z)).count();
+        assert_eq!((zones(&lazy, "ob#"), zones(&all, "ob#")), (first * inner, 100 * 12));
+        assert_eq!((zones(&lazy, "leaf#"), zones(&all, "leaf#")), (8 * 6 * inner, 8 * 6 * 6));
+        // Facts and texts are every record's, `count` and `total` of every list included.
+        assert_eq!(format!("{:?}{:?}", lazy.facts, lazy.texts), format!("{:?}{:?}", all.facts, all.texts));
+        assert!(lazy.facts.iter().any(|f| f.0 == "said.99.qr.15.k") || lazy.texts.iter().any(|t| t.0 == "said.99.qr.15.k"));
+        assert!(lazy.facts.iter().any(|f| f.0 == "said.99.opts.total") && lazy.facts.iter().any(|f| f.0 == "menu.7.children.5.children.count"));
+        // Asked for all of them: the same scene as read with no limit.
+        for (model, rows) in [("said", 100), ("said.*.opts", 12), ("said.*.qr", 16), ("menu.*.children.*.children", 6)] {
+            crate::language::rows::want(&path, model, rows);
+        }
+        let (grown, _) = super::read_file(&path).unwrap();
+        assert!(grown.rows.cut.is_empty() && grown.rows.path.is_empty());
+        assert!(compiled(&grown) == compiled(&all), "read with all its rows, the scene is not the one read as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One record's list past its first rows brings the scene again with more in every record;
+    /// the model's own rows stay as they were.
+    #[test]
+    fn a_list_in_a_record_past_its_rows_brings_the_scene_again_with_more() {
+        let _turn = GROWING_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("pleamar-rows-inner-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inner-grow.plm");
+        std::fs::write(&path, INNER).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let (lazy, _) = super::read_file(&path).unwrap();
+        let inner = crate::language::rows::INNER_FIRST;
+        let mut facts: Vec<f32> = lazy.facts.iter().map(|f| f.1).collect();
+        let count = |list: &str| lazy.rows.cut[lazy.rows.lists[list]].count.0 as usize;
+        let (to_render, from_rows) = std::sync::mpsc::channel();
+        let (to_logic, logic) = std::sync::mpsc::channel();
+        // Within the rows made: nothing.
+        facts[count("said.5.opts")] = inner as f32;
+        facts[count("menu.2.children.1.children")] = inner as f32;
+        super::grow_rows(&lazy, &|r| facts[r.count.0 as usize] as usize, &to_render, &to_logic);
+        assert!(from_rows.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        // Record 5 has seven options, and a leaf of the tree six children.
+        facts[count("said.5.opts")] = 7.0;
+        facts[count("menu.2.children.1.children")] = 6.0;
+        super::grow_rows(&lazy, &|r| facts[r.count.0 as usize] as usize, &to_render, &to_logic);
+        let grown = match from_rows.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(crate::scene::ToRender::Scene(e)) => e,
+            _ => panic!("no scene with more rows came"),
+        };
+        assert!(matches!(logic.try_recv(), Ok(crate::scene::Event::NewScene(..))));
+        let made = |asked: &str| grown.rows.cut.iter().find(|r| r.asked == asked).map(|r| r.made);
+        assert_eq!(made("said"), Some(crate::language::rows::FIRST));
+        assert_eq!(made("said.*.opts"), Some(crate::language::rows::grown_inner(inner, 7, 12)));
+        assert_eq!(made("said.*.qr"), Some(inner));
+        // The tree's level has all six now: it is no longer cut.
+        assert_eq!(made("menu.*.children.*.children"), None);
+        assert_eq!(grown.zones.iter().filter(|z| z.id.starts_with("leaf#")).count(), 8 * 6 * 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A list that goes past its rows asks for the scene again, with room to grow, and it comes
     /// as a saved one does, with its facts and texts as they were named.
     #[test]
     fn a_list_past_its_rows_brings_the_scene_again_with_more() {
+        let _turn = GROWING_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("pleamar-rows-grow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("grow.plm");

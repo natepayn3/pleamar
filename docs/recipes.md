@@ -26,7 +26,7 @@ whole scene and compiles: `./run-tests.sh` checks them.
 
 ## A list of thousands
 
-A model unfolds all its records on load, and the ceiling is 256. For a list of
+A model declares all its records on load, and holds 1024 at most. For a list of
 thousands the scene declares only the **window** — what is on screen and a bit
 more — and says how long the whole list is. The logic sends the slice.
 

@@ -3039,15 +3039,21 @@ pub struct Rows {
     /// The scene's file, to read it again with more rows. Empty: every row was made.
     pub path: String,
     pub cut: Vec<RowsMade>,
+    /// Each list of `cut` by its name (`said`, `said.3.opts`): where it is in `cut`.
+    pub lists: std::collections::HashMap<String, usize>,
     /// It was read again because a list went past its rows (not saved): the render keeps
     /// what the pointer is over as it was.
     pub grown: bool,
 }
 
-/// A model whose `for`s made fewer rows than it holds.
+/// A model whose `for`s made fewer rows than it holds, or a list inside one of its records.
 #[derive(Clone, Debug)]
 pub struct RowsMade {
+    /// The list: a model (`said`), or the list of one of its records (`said.3.opts`).
     pub model: String,
+    /// What its rows are asked for by (`language::rows::want`): the model, or that list in
+    /// every record (`said.*.opts`), which all make as many.
+    pub asked: String,
     /// Its `count`: past `made`, the scene wants more rows.
     pub count: FactId,
     pub made: usize,
