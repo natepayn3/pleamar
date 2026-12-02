@@ -7,16 +7,19 @@
 // The feeder here is live-feeder.py, which makes its frames itself; anything
 // that writes MJPEG or the framed feed to its output, or serves it on a local
 // socket, does the same: `ffmpeg … -f mjpeg -`, a browser's screencast, a camera.
+language 0.15
+
 scene LivePicture {
     surface { size: 520, 340; kind: window; title: "A live picture" }
     permissions { run: "python3 live-feeder.py"; services: "stream" }
 
-    // What the image shows: a source's name. Changing the text changes the source.
-    text src = "stream:demo"
+    // The source `demo`: what it shows, and what the scene reads of it without
+    // the logic (`stream.demo.live`, `.width`, `.height`, `.fps`, `.ended`, `.error`).
+    // (A text that says "stream:demo", drawn with `from`, shows it too.)
+    image live = stream "demo", 0, 0
     text state = "opening"
-    image live = from src, 0, 0
 
     box { from: 0, 0; size: 520, 340; color: #14161c }
-    image live { at: 10, 10; size: 500, 290; fit: contain }
-    text "{state}" { at: 16, 318; anchor: left center; size: 13; color: #c9d1e0 }
+    image live { at: 10, 10; size: 500, 290; fit: contain; opacity: if(stream.demo.live, 1, 0.5) }
+    text "{state} · {stream.demo.fps} fps" { at: 16, 318; anchor: left center; size: 13; color: #c9d1e0 }
 }

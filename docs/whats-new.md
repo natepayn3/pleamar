@@ -2,6 +2,11 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **Language 0.15: a live picture declared, and the hosts it may come from.**
+  `image cam = stream "cam", 0, 0` declares a live source, and the scene reads
+  `stream.cam.width`, `.height`, `.fps`, `.live`, `.ended`, `.error` without the
+  logic. `permissions { services: "stream"; hosts: "cam.local:8080" }` lets a
+  source come from another machine; undeclared, only this one.
 - **Live pictures: `stream:NAME`.** A picture whose frames come from another
   program —a browser's screencast, a camera through `ffmpeg`, a video a helper
   decodes— painted as they come, at 15–60 a second, without passing through

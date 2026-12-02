@@ -3,20 +3,20 @@
 **What this note is.** The complete, exact description of what the language accepts. [The language — the guide](09-language-v0.md) is the guide —read straight through, with the reason behind each thing—; this is where a doubt gets looked up. It comes from the compiler (`src/language/`), not from memory, and **it cannot fall behind without `./run-tests.sh` saying so**: its whole examples compile, and its vocabulary (§17) is compared against the one the compiler consults.
 
 ```sh
-pleamar --version                  # pleamar 0.8.0-exp.69 · language 0.14
+pleamar --version                  # pleamar 0.8.0-exp.71 · language 0.15
 pleamar --check scene.plm      # reads it, with whatever it imports; says whether it is fine, exits
 ./run-tests.sh                        # tests/*.plm, examples/*.plm and the examples in this note
 ```
 
 ## 1. Version
 
-The language has a number of its own, apart from the program's: **0.12**. The first changes when something already written stops being valid; the second, when something is added. A file can say which one it needs, on its first line:
+The language has a number of its own, apart from the program's: **0.15**. The first changes when something already written stops being valid; the second, when something is added. A file can say which one it needs, on its first line:
 
 ```
 language 0.1
 ```
 
-If it asks for a different first number, or a second one higher than the program understands, it is an error on load —`this file asks for language 0.99, and this pleamar understands 0.14`— and not a half-built scene. A file that asks for 0.1 is still read by 0.14: what 0.2 added —a group's own `shader:`, workspaces, `pick`, `import … as`, `drag.over`— and what 0.3 added —what a zone tells an agent: `label:`, `agent:`, `role:`, `value:`, `checked:`, `selected:`—, what 0.4 added —a sheet of pictures' `cell:` and `pixels` for pixel art—, and what 0.5 added —a list that sticks to its end (`stick: end`), a child placed on its own across its layout (`place:`), a text as wide as what it says (`tight: true`), a `lines:` that changes, `motion.reduced` and `color.scheme`, a `launch` with holes, a `text` chosen with `if`, and `hover`/`away` over several zones—, and what 0.6 added —a quote inside a text (`\"`), a block opened on the line after its header, and a `let` that is a colour chosen with `pick` or `if`—, what 0.7 added —a terminal drawn by the scene (`terminal`, §10.4)—, what 0.8 added —a window put aside, on no workspace (`send win(k) aside`)—, what 0.9 added —a zone that yields to what is below it (`yields: true`)—, what 0.10 added —the programs' widgets drawn by the scene (`windows … desk N`)—, what 0.11 added —installed libraries, `import "lib:name/file" version "1.2"` (§5.1)—, what 0.12 added —a window with a frame of its own that minimizes, maximizes and restores itself and knows it (`minimize self`, `self.maximized`, §10.5) and `on double`—, what 0.13 added —a surface drawn bigger or smaller, letters and all (`zoom:`)—, and what 0.14 added —a group walked by its letters (`hints`, §13.1)— it simply does not use. Without that line, it is read with whatever is there. While the first is 0, nothing is promised: this is a language still being made.
+If it asks for a different first number, or a second one higher than the program understands, it is an error on load —`this file asks for language 0.99, and this pleamar understands 0.15`— and not a half-built scene. A file that asks for 0.1 is still read by 0.15: what 0.2 added —a group's own `shader:`, workspaces, `pick`, `import … as`, `drag.over`— and what 0.3 added —what a zone tells an agent: `label:`, `agent:`, `role:`, `value:`, `checked:`, `selected:`—, what 0.4 added —a sheet of pictures' `cell:` and `pixels` for pixel art—, and what 0.5 added —a list that sticks to its end (`stick: end`), a child placed on its own across its layout (`place:`), a text as wide as what it says (`tight: true`), a `lines:` that changes, `motion.reduced` and `color.scheme`, a `launch` with holes, a `text` chosen with `if`, and `hover`/`away` over several zones—, and what 0.6 added —a quote inside a text (`\"`), a block opened on the line after its header, and a `let` that is a colour chosen with `pick` or `if`—, what 0.7 added —a terminal drawn by the scene (`terminal`, §10.4)—, what 0.8 added —a window put aside, on no workspace (`send win(k) aside`)—, what 0.9 added —a zone that yields to what is below it (`yields: true`)—, what 0.10 added —the programs' widgets drawn by the scene (`windows … desk N`)—, what 0.11 added —installed libraries, `import "lib:name/file" version "1.2"` (§5.1)—, what 0.12 added —a window with a frame of its own that minimizes, maximizes and restores itself and knows it (`minimize self`, `self.maximized`, §10.5) and `on double`—, what 0.13 added —a surface drawn bigger or smaller, letters and all (`zoom:`)—, what 0.14 added —a group walked by its letters (`hints`, §13.1)—, and what 0.15 added —a live picture declared as one, `image cam = stream "cam"`, with what the scene reads of it (`stream.cam.live`…), and `hosts:` in `permissions`— it simply does not use. Without that line, it is read with whatever is there. While the first is 0, nothing is promised: this is a language still being made.
 
 ## 2. What it guarantees
 
@@ -67,7 +67,7 @@ property     = ( "prop" | "pose" ) name "=" number [ "~" spring_ref ] ;
 fact         = "fact" name [ ":" ( "number" | "bool" | enum ) ] "=" ( number | "true" | "false" | name ) ;
 event        = "event" name [ "(" [ name { "," name } ] ")" ] [ "->" ] ;
 live_text    = "text" name "=" text ;
-image_decl   = "image" name "=" ( "icon" text | "file" text | "pixels" text | "from" name ) "," number "," number ;
+image_decl   = "image" name "=" ( "icon" text | "file" text | "pixels" text | "data" text | "stream" text | "from" name ) "," number "," number ;
 figure_decl  = "figure" name "=" "file" text ;                                  (* an svg, by its layers *)
 shader_decl  = "shader" name "=" "file" text ;                                  (* WGSL with `fn shade(s: Shader) -> vec4<f32>`: §8.1 *)
 measure      = "measure" name ;
@@ -240,7 +240,7 @@ library Clock strict {
 
 Asking for permissions without a `.luau` next to it is an error: there is nobody to use them.
 
-**A plugin's permissions are approved by whoever uses it.** Declaring them is not having them: `pleamar --approve scene.plm` shows what each plugin of that scene asks for, and asks. `--plugin Name` takes that one alone, `--yes` approves without asking (`pleamar --approve scene.plm --plugin Weather --yes`), and `--json` asks nothing and writes, for a program, each plugin's `name`, `logic`, `approved`, `asks_nothing`, `commands`, `services`, `env` and `summary` (after approving, with `--yes`). What is approved is stored outside the plugin, with the fingerprint of its logic, of what it asked for and of the files of its folder that its commands name (`node tools/usage.js`): if any of them changes, it goes back to unapproved. **Unapproved, a plugin runs with no permissions at all**, and its errors say why and how to approve it. An interpreter (`sh`, `python`…) comes out flagged: it is asking for everything; and so does a variable in `env:` that decides which code runs (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`…), which is the same thing. The scene one opens does not go through this: opening it is already deciding.
+**A plugin's permissions are approved by whoever uses it.** Declaring them is not having them: `pleamar --approve scene.plm` shows what each plugin of that scene asks for, and asks. `--plugin Name` takes that one alone, `--yes` approves without asking (`pleamar --approve scene.plm --plugin Weather --yes`), and `--json` asks nothing and writes, for a program, each plugin's `name`, `logic`, `approved`, `asks_nothing`, `commands`, `services`, `env`, `hosts` and `summary` (after approving, with `--yes`). What is approved is stored outside the plugin, with the fingerprint of its logic, of what it asked for and of the files of its folder that its commands name (`node tools/usage.js`): if any of them changes, it goes back to unapproved. **Unapproved, a plugin runs with no permissions at all**, and its errors say why and how to approve it. An interpreter (`sh`, `python`…) comes out flagged: it is asking for everything; and so does a variable in `env:` that decides which code runs (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`…), which is the same thing. The scene one opens does not go through this: opening it is already deciding.
 
 A library can also bring **what moves inside** —`prop`, `pose`, `gesture`, `posture`, `layer`— and **images and figures** (`image logo = file "logo.png", 16, 16`, `figure hat = file "hat.svg"`: the path is relative to the file that writes it, so the piece travels with it). All under its name, like its boundary. What it cannot do is draw outside a component, or hold loose rules: that belongs to the scene.
 
@@ -285,7 +285,7 @@ scene Watching {
 | Statement | What it declares |
 | --- | --- |
 | `surface { … }` · `surface panel { …; …drawing… }` | The windows it asks for. See below |
-| `permissions { run: "date"; services: "audio", "audio.*"; env: "PATH" }` | What the logic may touch of the system. Undeclared, nothing. **Listening is not commanding**: `"audio"` allows knowing the volume (`sys.watch`, `sys.ask`); changing it needs `"audio.volume"`, or `"audio.*"`. **`env:`**, the variables `run` and `spawn` may set (`{ env = … }`) that do not go through on their own: one that decides which code a program runs —`PATH`, `LD_*`, `NODE_OPTIONS`, `PYTHON*`, `PERL5OPT`, `BASH_ENV`, `HOME`…— never does, since with it `run: "node tools/usage.js"` would run something else; and a plugin's logic sets only `LANG`, `LC_*`, `TZ`, `NO_COLOR` and the terminal's, unless it names more |
+| `permissions { run: "date"; services: "audio", "audio.*"; env: "PATH"; hosts: "cam.local" }` | What the logic may touch of the system. Undeclared, nothing. **Listening is not commanding**: `"audio"` allows knowing the volume (`sys.watch`, `sys.ask`); changing it needs `"audio.volume"`, or `"audio.*"`. **`env:`**, the variables `run` and `spawn` may set (`{ env = … }`) that do not go through on their own: one that decides which code a program runs —`PATH`, `LD_*`, `NODE_OPTIONS`, `PYTHON*`, `PERL5OPT`, `BASH_ENV`, `HOME`…— never does, since with it `run: "node tools/usage.js"` would run something else; and a plugin's logic sets only `LANG`, `LC_*`, `TZ`, `NO_COLOR` and the terminal's, unless it names more. **`hosts:`** (0.15), the other machines a live picture may be fed from (`stream.open(…, { connect = "cam.local:8080" })`): a name or an address, with `:port` or without (then any port), several to a string or one each —`hosts: "192.168.1.50:554, cam.local"`—, compared as written with what `connect` says, before any name is looked up. This machine (127.0.0.1, ::1, `localhost`) and Unix sockets need none |
 | `service clock as now { time: text; hour: number }` | A system service, by its name. Whatever it reports fills `now.time` and `now.hour` **without a line of logic**. See below |
 | `model rows max 14 { label: text; enabled: bool = true; depth: number }` | A list of records that the logic fills. `max`: how many fit (1 to 1024; 16 if unsaid). Creates `rows.count`, `rows.total` and, per record, `rows.K.field` |
 | `prop orb.x = 360 ~lively` | An animated property: a spring. Without `~`, `lively` |
@@ -882,21 +882,30 @@ scene Avatar {
 }
 ```
 
-**Live: `stream:NAME`.** A text that says `stream:NAME` names a live
-source: frames another program sends —a browser's screencast, a camera, a video
-a helper decodes— painted as they come, without passing through the logic
-(which only opens the source, `stream.open`; see [the logic](10-luau-logic.md),
-*Live pictures*). It is its frames' own size and shape whatever size it is
-declared at, on a texture of its own that the card scales to its box, so draw
-it with `fit: contain` or `fit: cover`. Until its first frame it is empty. It
-works wherever a text names a picture: `from`, a model's `image` field, markdown.
+**Live: `stream "cam"`** (0.15) instead of `file`, or a text that says
+`stream:cam`. A live source: frames another program sends —a browser's
+screencast, a camera, a video a helper decodes— painted as they come, without
+passing through the logic (which only opens the source, `stream.open`; see [the
+logic](10-luau-logic.md), *Live pictures*). It is its frames' own size and shape
+whatever size it is declared at, on a texture of its own that the card scales to
+its box, so draw it with `fit: contain` or `fit: cover`. Until its first frame
+it is empty. As a text it works wherever a text names a picture: `from`, a
+model's `image` field, markdown —changing the text changes the source—.
+
+Declared with `stream "cam"`, the scene also reads how it goes, set by the
+render as it changes and never once per frame: **`stream.cam.width`**,
+**`stream.cam.height`** (of the frame shown; 0 before the first),
+**`stream.cam.fps`** (as they arrive, whole), **`stream.cam.live`** (it has a
+frame and its feed goes on), **`stream.cam.ended`** and **`stream.cam.error`**
+(the last three true or false). A source's name is letters, digits and `_`.
 
 ```plm
 scene Screencast {
     surface { size: 640, 400 }
-    text view = "stream:browser"
-    image tab = from view, 0, 0
-    image tab { at: 0, 0; size: 640, 400; fit: contain }
+    image tab = stream "browser", 0, 0
+    box { from: 0, 0; size: 640, 400; color: #101214 }
+    image tab { at: 0, 0; size: 640, 400; fit: contain; opacity: if(stream.browser.live, 1, 0.4) }
+    text "{stream.browser.width}×{stream.browser.height} · {stream.browser.fps} fps" { at: 12, 388; anchor: left center; size: 12; color: #c9d1e0 }
 }
 ```
 
@@ -2293,11 +2302,11 @@ scene Reference3 {
 This is the output of `pleamar --grammar`, copied. It is not a second list: these are the same tables (`src/language/vocabulary.rs`) the compiler consults to accept or reject a word. `./run-tests.sh` compares this block with what the program prints —if somebody adds a word and does not write it down here, it fails— and it also checks that **every word appears in some test**.
 
 ```vocabulary
-language: 0.14
+language: 0.15
 statements: surface permissions model service spring prop pose fact event text image figure font shader blur lens particles measure let zone body ellipse box arc line path input clip group popup component children repeat for row column grid pages space between layer on every blink wave spin follow look gesture posture translations windows window terminal hints
 library: let spring component permissions fact text model service event image figure font shader prop pose gesture posture layer translations
 properties.surface: size anchor margin level reserve screens keyboard open kind title app_id decorations min_size zoom rate captures agent
-properties.permissions: run services env
+properties.permissions: run services env hosts
 properties.blur: passes values reach
 properties.shape: rotate stroke color opacity blend glass lens shine refraction dispersion dome ripple frost smoke milk tint vivid mirror highlight active show cursor carries carry_icon grow label agent role value checked selected handle yields place
 properties.ellipse: at radius scale

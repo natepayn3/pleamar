@@ -183,15 +183,18 @@ source, and a texture of its own on the card, made again only when the size
 changes. The card scales it to the box it is drawn in. With no frames coming,
 nothing runs and nothing is painted.
 
-The scene draws it as it draws any picture a text names: the text says
-`stream:NAME`. No logic is needed for that, only to open the source:
+The scene declares it as a picture of its own (language 0.15), or draws any
+text that says `stream:NAME`; the logic only opens the source:
 
 ```plm
 permissions { run: "python3 feeder.py"; services: "stream" }
-text view = "stream:browser"
-image tab = from view, 0, 0
-image tab { at: 0, 40; size: 1100, 800; fit: contain }
+image tab = stream "browser", 0, 0                 // or: text view = "stream:browser" … from view
+image tab { at: 0, 40; size: 1100, 800; fit: contain; opacity: if(stream.browser.live, 1, 0.5) }
 ```
+
+Declared with `stream "browser"`, the scene reads how it goes without the
+logic: `stream.browser.width`, `.height` (of the frame shown), `.fps`, `.live`,
+`.ended`, `.error` —set by the render when they change, never once per frame—.
 
 ```lua
 stream.open("browser", { connect = "127.0.0.1:47011" })            -- a feeder serving on this machine
@@ -211,7 +214,7 @@ end)
 
 | | |
 | --- | --- |
-| `connect` | `"host:port"` on this machine only (127.0.0.1, ::1 or `localhost`), or `"unix:/path"`. Tried again every 50 ms for `wait` seconds (5) while nobody answers, on the source's own thread: a feeder started just before is still opening its socket |
+| `connect` | `"host:port"` —on this machine (127.0.0.1, ::1 or `localhost`), or on another the scene declares in `hosts:` (below)—, or `"unix:/path"`. The name is looked up and the connection made on the source's own thread, tried again every 50 ms for `wait` seconds (5) while nobody answers: a feeder started just before is still opening its socket |
 | `spawn` | a program and its arguments, whose output is the feed. It takes `run:` permission like any program (`run: "ffmpeg"`), starts in the logic's folder (or `cwd`), and is killed when the source closes. With `answers = true` its input gets the `seen` lines |
 | `file` | a file of frames (either feed below) in the logic's folder, played at `fps` (30), once or with `loop = true`. In a film (`--film`) it is played on the film's clock, frame by frame: the same film gives the same frames |
 | `colour` · `range` | for YUV frames: `"bt709"` or `"bt601"`, `"limited"` or `"full"`. Unsaid, BT.709 from 720 rows up and BT.601 below, limited range: what video almost always is |
@@ -219,6 +222,25 @@ end)
 A source opened again by the same name replaces the one before; everything a
 logic opened is closed when it is reloaded. `services: "stream"` lets a logic
 open and push; a `spawn` needs its `run:` too.
+
+**Another machine, only declared.** A camera on the network, a feeder on
+another computer: `connect = "cam.local:8080"` needs the host named in the
+scene's permissions, as written —a name or an address, with a port or without
+(then any port)—:
+
+```plm
+permissions { services: "stream"; hosts: "192.168.1.50:554, cam.local" }
+```
+
+Undeclared, `stream.open` is an error that says what to declare. It is declared
+and not just allowed because `services: "stream"` alone is not the network:
+with it a logic reaches only programs of this machine. A host in `hosts:` is
+printed with the permissions when the scene starts (`· hosts: cam.local`) and
+shown by `--approve` for a plugin, so whoever runs a scene or approves a plugin
+sees which machines it talks to. The check is on the name as `connect` writes
+it, before it is looked up: `"cam.local"` declared lets `cam.local` in, not
+whatever address `cam.local` points to under another name. Frames from another
+machine are still only frames: they are read, decoded and painted, never run.
 
 **The feed.** What a source reads is told by how it starts:
 
@@ -352,6 +374,8 @@ The sandbox closes off `io` and `os`; what stays open to the system is `run`, `s
 ```
 permissions { run: "date";  services: "workspaces", "workspaces.focus", "window", "audio", "audio.*" }
 ```
+
+(and, for a live picture from another machine, `hosts: "cam.local"`: see *Live pictures*)
 
 Undeclared is nothing. **A command can be declared with its first arguments**: `run: "node tools/usage.js"` lets the logic run `node tools/usage.js …` and nothing else with `node` —an interpreter declared bare runs whatever it is told, and the startup line warns about it—. **Listening is not commanding**: `"audio"` allows `sys.watch` and `sys.ask`; for `sys.call("audio.volume", …)` it takes `"audio.volume"`, or `"audio.*"` for everything in that service. A command or a service that is not there is an error there and then, which says what to write: `the scene gives no permission to run 'sh'. If it should be able to, declare it in the .plm: permissions { run: "sh" }`. It is in the scene and not in the script so that it can be read at a glance, before anything runs; it is printed at startup (`logic · permissions · commands: date · services: none`), and reloading the scene applies the new ones. `apps.launch` only launches applications the `apps` service has reported. **Talking to another scene is by its name**: `"say:bar"` lets the logic `sys.call("say", "bar", …)` and no other scene, `"say:*"` any, which the startup line marks with a ⚠ (it can tell any scene to `quit`); what the other scene does with the order is up to it, as it is with `--say`.
 

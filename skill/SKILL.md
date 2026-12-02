@@ -292,9 +292,10 @@ scene Notices {
 - **Colours with their transparency**: `#rrggbbaa`, kept through `mix()`, `if()`
   and `pick()`. A row or column can have a `border:`.
 - **Live video from another program** (a screencast, a camera, frames a helper
-  makes): a text `"stream:NAME"` drawn with `image v = from t, 0, 0` and `fit:
-  contain`, and `stream.open(NAME, { spawn = {…} | connect = "127.0.0.1:port" })`
-  in the logic (`services: "stream"`). Never swap a file per frame for this.
+  makes): `image v = stream "NAME", 0, 0` drawn with `fit: contain` (it reads
+  `stream.NAME.live`, `.width`…), and `stream.open(NAME, { spawn = {…} | connect =
+  "127.0.0.1:port" })` in the logic (`services: "stream"`; another machine also
+  needs `hosts: "host:port"`). Never swap a file per frame for this.
 - **Pictures the logic has**: `image me = data "me"` (bytes from the logic),
   `sys.ask("clipboard.image")` for a copied picture, `sys.ask("files.pick", "open",
   "*.png")` for the desktop's own file chooser.
