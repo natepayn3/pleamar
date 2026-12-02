@@ -1,0 +1,14 @@
+// expect: ok
+language 0.15
+// What a scene reads of the microphone its logic listens to (0.8.0-exp.73): an indicator of its
+// own, how loud, whether it records or hands it to a program, which input; and `hosts:`, the
+// machines a live picture may come from (0.15).
+scene MicrophoneSeen {
+    surface { size: 240, 60 }
+    permissions { services: "microphone", "stream"; hosts: "cam.local:8080, 192.168.1.50" }
+    service microphone { on: bool; level: number; recording: bool; piping: bool; device: text }
+    box { from: 10, 10; size: 12, 12; corner: 6; color: if(microphone.on, #e5484d, #3a3f48) }
+    box { from: 30, 10; size: 100 * microphone.level, 12; color: #9ed6bd }
+    box { from: 140, 10; size: 12, 12; corner: 6; color: if(microphone.recording or microphone.piping, #f5a524, #3a3f48) }
+    text "{microphone.device}" { at: 10, 40; size: 12; color: #cccccc }
+}

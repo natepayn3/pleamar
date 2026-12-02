@@ -1294,14 +1294,21 @@ scene Headed {
         let (to_render, _render) = std::sync::mpsc::channel();
         let (to_logic, letters) = std::sync::mpsc::channel();
         super::watch(scene.to_string_lossy().into_owned(), to_render, to_logic);
-        // Both watchers have taken the files' dates.
-        std::thread::sleep(Duration::from_millis(1000));
+        // Both watchers have taken the files' dates: the scene's once it has read it, which in a
+        // debug build takes longer than the second this waited, so it took them after the first
+        // change and never saw it.
+        std::thread::sleep(Duration::from_millis(if cfg!(debug_assertions) { 5000 } else { 1000 }));
         // Several times: the two watchers poll on their own, and which one looks first is chance.
         for k in 1..=4 {
             write(k);
             let mut arrived = Vec::new();
-            let until = Instant::now() + Duration::from_millis(1500);
+            // Until both have come —reading this scene takes 1.5 s in a debug build, as long as
+            // the 1.5 s this waited— and a little more, for one that came twice.
+            let mut until = Instant::now() + Duration::from_secs(8);
             while Instant::now() < until {
+                if arrived.len() == 2 {
+                    until = until.min(Instant::now() + Duration::from_millis(300));
+                }
                 match letters.recv_timeout(Duration::from_millis(50)) {
                     Ok(Event::NewScene(..)) => arrived.push("scene"),
                     // The modules other tests require are watched too (the list is the process's): only this one counts.

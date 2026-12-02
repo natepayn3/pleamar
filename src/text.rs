@@ -3014,8 +3014,10 @@ mod tests {
         };
         let line_starts: Vec<f32> = m.lines.iter().map(|l| l.cursors.first().unwrap().1).collect();
         // The bullet at the edge, its words past it, and the wrapped line under its words.
-        assert!(x_of("•") < 2.0);
+        // (The bullet's own drawing starts a little in, by as much as its font says: 2 px in
+        // DejaVu Sans, where a machine without Inter sets it.)
         let words = x_of("a long");
+        assert!(x_of("•") <= 3.0 && words > x_of("•") + 4.0, "{} and {words}", x_of("•"));
         assert!(words > 4.0);
         assert!(m.lines.len() >= 6, "{line_starts:?}");
         assert!((line_starts[1] - words).abs() < 1.5, "the second line under the words: {line_starts:?} vs {words}");
