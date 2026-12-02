@@ -2,6 +2,17 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **Live pictures: `stream:NAME`.** A picture whose frames come from another
+  program —a browser's screencast, a camera through `ffmpeg`, a video a helper
+  decodes— painted as they come, at 15–60 a second, without passing through
+  the logic or the workshop that lays out the text: a thread per source keeps
+  only the newest frame (never a queue), decodes it only while it is drawn,
+  and the render puts it in a texture of its own and repaints only its box.
+  `stream.open(name, { connect = "127.0.0.1:port" | spawn = {…} | file = … })`,
+  and the scene draws `image v = from t, 0, 0` with the text `stream:NAME`.
+  The feed is MJPEG, or a framed one with JPEG, PNG, RGBA, BGRA, I420 and NV12
+  (YUV made colour on the card); pleamar answers `seen N` so a feeder can go at
+  the pace of whoever looks. Linux and Windows alike, no new libraries.
 - **perf: a scene left alone can go slower, and a strip moves at its own pace.**
   `input.idle` is the seconds since the person last touched the scene, read as
   a fact and never a reason for a round: `rate: 165, 30 while input.idle > 2`

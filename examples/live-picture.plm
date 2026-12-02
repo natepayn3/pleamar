@@ -1,0 +1,22 @@
+// A live picture: frames that come from another program, painted as they come
+// without passing through the logic (`stream:NAME`, see docs/10-luau-logic.md,
+// *Live pictures*). The logic only starts the feeder and says how it goes.
+//
+//     pleamar --scene examples/live-picture.plm
+//
+// The feeder here is live-feeder.py, which makes its frames itself; anything
+// that writes MJPEG or the framed feed to its output, or serves it on a local
+// socket, does the same: `ffmpeg … -f mjpeg -`, a browser's screencast, a camera.
+scene LivePicture {
+    surface { size: 520, 340; kind: window; title: "A live picture" }
+    permissions { run: "python3 live-feeder.py"; services: "stream" }
+
+    // What the image shows: a source's name. Changing the text changes the source.
+    text src = "stream:demo"
+    text state = "opening"
+    image live = from src, 0, 0
+
+    box { from: 0, 0; size: 520, 340; color: #14161c }
+    image live { at: 10, 10; size: 500, 290; fit: contain }
+    text "{state}" { at: 16, 318; anchor: left center; size: 13; color: #c9d1e0 }
+}

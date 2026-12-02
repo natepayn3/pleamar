@@ -882,6 +882,24 @@ scene Avatar {
 }
 ```
 
+**Live: `stream:NAME`.** A text that says `stream:NAME` names a live
+source: frames another program sends —a browser's screencast, a camera, a video
+a helper decodes— painted as they come, without passing through the logic
+(which only opens the source, `stream.open`; see [the logic](10-luau-logic.md),
+*Live pictures*). It is its frames' own size and shape whatever size it is
+declared at, on a texture of its own that the card scales to its box, so draw
+it with `fit: contain` or `fit: cover`. Until its first frame it is empty. It
+works wherever a text names a picture: `from`, a model's `image` field, markdown.
+
+```plm
+scene Screencast {
+    surface { size: 640, 400 }
+    text view = "stream:browser"
+    image tab = from view, 0, 0
+    image tab { at: 0, 0; size: 640, 400; fit: contain }
+}
+```
+
 **Pixel art: `pixels "hero.png"`** instead of `file`. A picture made bigger
 is smoothed, which is what a photograph wants and what a 16 × 16 knight does
 not: with `pixels` each of its pixels stays a sharp square. Declare it at a

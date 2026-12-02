@@ -170,6 +170,96 @@ things sound at once (and up to 4096 wait their turn); what a logic left
 sounding, or waiting, stops when it is reloaded.
 On a machine with no sound server it says so once, and nothing is heard.
 
+## Live pictures: `stream:NAME`
+
+A picture whose frames come from outside —a program's output, a local socket, a
+file of frames— and are painted as they come: a browser's screencast, a camera
+through `ffmpeg`, a game a helper renders, the other end of a call. **The frames
+never pass through the logic, nor through the workshop that lays out the
+text**: each source has a thread that reads its messages and keeps only the
+newest one (a frame that arrives before the last was painted replaces it, and
+is never decoded), another that decodes that one only while the scene draws the
+source, and a texture of its own on the card, made again only when the size
+changes. The card scales it to the box it is drawn in. With no frames coming,
+nothing runs and nothing is painted.
+
+The scene draws it as it draws any picture a text names: the text says
+`stream:NAME`. No logic is needed for that, only to open the source:
+
+```plm
+permissions { run: "python3 feeder.py"; services: "stream" }
+text view = "stream:browser"
+image tab = from view, 0, 0
+image tab { at: 0, 40; size: 1100, 800; fit: contain }
+```
+
+```lua
+stream.open("browser", { connect = "127.0.0.1:47011" })            -- a feeder serving on this machine
+stream.open("browser", { connect = "unix:/run/user/1000/app/v.sock" })  -- a Unix socket (not on Windows)
+stream.open("cam", { spawn = { "ffmpeg", "-f", "v4l2", "-i", "/dev/video0", "-f", "mjpeg", "-" } })
+stream.open("intro", { file = "intro.mjpeg", fps = 24, loop = true })   -- a file of frames, in this logic's folder
+stream.push("still", jpeg_bytes)   -- one frame from the logic (opens a source by that name if there is none)
+stream.close("browser")            -- true if it was open
+stream.info("browser")             -- how it is now: the table below, or nil
+
+on("stream:browser", function(e)   -- only its changes of state: never once per frame
+    -- e.state: "opening", "live" (its first frame is here), "ended", "error" (e.error says why)
+    -- e.width, e.height of its frames (told again when they change), e.fps as they arrive,
+    -- e.frames received, e.shown painted, e.dropped never painted
+end)
+```
+
+| | |
+| --- | --- |
+| `connect` | `"host:port"` on this machine only (127.0.0.1, ::1 or `localhost`), or `"unix:/path"`. Tried again every 50 ms for `wait` seconds (5) while nobody answers, on the source's own thread: a feeder started just before is still opening its socket |
+| `spawn` | a program and its arguments, whose output is the feed. It takes `run:` permission like any program (`run: "ffmpeg"`), starts in the logic's folder (or `cwd`), and is killed when the source closes. With `answers = true` its input gets the `seen` lines |
+| `file` | a file of frames (either feed below) in the logic's folder, played at `fps` (30), once or with `loop = true`. In a film (`--film`) it is played on the film's clock, frame by frame: the same film gives the same frames |
+| `colour` · `range` | for YUV frames: `"bt709"` or `"bt601"`, `"limited"` or `"full"`. Unsaid, BT.709 from 720 rows up and BT.601 below, limited range: what video almost always is |
+
+A source opened again by the same name replaces the one before; everything a
+logic opened is closed when it is reloaded. `services: "stream"` lets a logic
+open and push; a `spawn` needs its `run:` too.
+
+**The feed.** What a source reads is told by how it starts:
+
+- **MJPEG**: JPEG files one after the other, from the first byte (`FF D8`).
+  What `ffmpeg … -f mjpeg -` writes, and many cameras.
+- **Framed**: the four bytes `PLMS`, then one message after another, each a
+  21-byte header and its data, little-endian:
+
+  | bytes | |
+  | --- | --- |
+  | 4 | length of the data (u32), at most 64 MB |
+  | 1 | kind: `J` a JPEG · `P` a PNG (or any picture file pleamar reads) · `R` RGBA · `B` BGRA · `I` I420 · `N` NV12 · `E` the end |
+  | 4 · 4 | width, height (u32): needed for `R`, `B`, `I`, `N`; 0 for a JPEG or a PNG, which say theirs. At most 8192 a side |
+  | 8 | when it was made, in microseconds (u64): kept, not used yet |
+  | … | the data: for `R` and `B` the rows packed, width × 4 bytes each; for `I` the light plane (width × height) and then U and V, each half as wide and half as tall, rounded up; for `N` the light and then U and V interleaved |
+
+  YUV frames are made colour on the card. BGRA is taken as it is (Windows' and
+  most capture APIs' own order), with no copy.
+
+A size that changes from one frame to the next is fine: the texture is made
+again. A message that cannot be read ends the source with `error`, saying why;
+a frame that does not decode is left out and the next one is tried.
+
+**Going at the pace of whoever looks.** When a frame has been painted,
+pleamar writes `seen N\n` on the same connection —the N-th message, counting
+from 1— (for `spawn`, on its input, with `answers = true`). A feeder that has
+frames to spare need not read it: pleamar keeps only the newest. One whose
+frames cost something to make (a browser's screencast, which wants each frame
+acknowledged) can wait for it before sending the next, so it never makes more
+than are seen.
+
+A feeder, whole, in Python (`examples/live-feeder.py` makes its own frames):
+
+```python
+import socket, struct
+srv = socket.create_server(("127.0.0.1", 47011)); conn, _ = srv.accept()
+conn.sendall(b"PLMS")
+for jpeg in frames():                       # bytes of each JPEG, as they come
+    conn.sendall(struct.pack("<IBIIQ", len(jpeg), ord("J"), 0, 0, 0) + jpeg)
+```
+
 ## The system services
 
 `sys.watch(name, fn)` listens to something that happens in the system. The function receives the state right now and then every change, as a table. **The names are the same on every system**; who answers is `src/platform/`'s business. If this system does not have that service, `sys.watch` returns `false` and the scene decides what to do without it.
