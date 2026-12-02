@@ -2869,6 +2869,15 @@ pub fn run(
                         continue;
                     }
                     KeyOutcome::Submitted => {
+                        // The key that sends is still a key the logic hears go down —once, and
+                        // up when let go—, before the submit: `held("Return")` is true at the
+                        // submits a held key repeats, and `key_down` tells a new press from them
+                        // (#179). The keys the field writes or moves with stay its own.
+                        let plain = plain_key(&name);
+                        if !keys_held.iter().any(|(c, n)| (code != 0 && *c == code) || *n == plain) {
+                            keys_held.push((code, plain.clone()));
+                            let _ = to_logic.send(Event::KeyDown(plain));
+                        }
                         submitted.push(k);
                         let _ = to_logic.send(Event::Submit(scene.texts[k].0, texts[k].clone()));
                         continue;

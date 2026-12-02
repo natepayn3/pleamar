@@ -20,7 +20,7 @@ on("press:view", …)  on("release:view", …)  on("enter:orb", …)  on("leave:
 on("scroll:sound", function(notches) … end)   on("key", function(name, text) … end)
 on("paste:draft", function(p) … end)      -- a paste in that field: p.text (nil without text), p.image, p.uris
 on("text:query", function(value) … end)   -- someone typed in the `query` field; `text.query` already holds it
-on("submit:query", function(value) … end) -- Enter in the field
+on("submit:query", function(value) … end) -- Enter in the field; held, it repeats: `key_down` "Return" comes once, before the first, and `held("Return")` is true at all of them
 on("focus", …)  on("blur", …)             -- the surface gains or loses the keyboard
 on("drop:tray", function(data, mime) … end)  -- something was dropped from another application: text, or a list of `file://…`
 json.decode(text)  json.encode(t)  -- what a program prints (`run`'s output) as tables, and back
@@ -125,7 +125,7 @@ with them (`ellipse { at: x, y; radius: 9 }`). Many things at once are a
 | | |
 | --- | --- |
 | `held("Left")` | whether that key is down right now, by the name a rule gives it (`Left`, `space`, `Escape`); a letter, in lower case whatever Shift says |
-| `on("key_down", function(name) … end)` · `on("key_up", …)` | a key going down —once, however long it is held, where `on("key", …)` repeats— and coming up. Losing the keyboard lets go of all of them. The surface has to ask for the keyboard (`keyboard: on_demand`) |
+| `on("key_down", function(name) … end)` · `on("key_up", …)` | a key going down —once, however long it is held, where `on("key", …)` repeats— and coming up. Losing the keyboard lets go of all of them. The keys a focused field writes or moves with are its own; the one that sends it (Return, KP_Enter) is heard too, before its `submit`. The surface has to ask for the keyboard (`keyboard: on_demand`) |
 | `mouse.x` · `mouse.y` | where the mouse is on the scene; `nil` when it is not over it |
 | `mouse.over` · `mouse.left` · `mouse.right` · `mouse.middle` | whether it is over the scene, and which of its buttons are down |
 | `pad(1)` | how the first game controller is right now, or `nil` if there is none: `name`; the sticks `lx`, `ly`, `rx`, `ry` from −1 to 1 (up is negative, like the screen); the triggers `lt`, `rt` from 0 to 1; and whether each button is down: `a`, `b`, `x`, `y`, `lb`, `rb`, `back`, `start`, `guide`, `ls`, `rs`, and the cross as `up`, `down`, `left`, `right`. A stick at rest rarely says exactly 0: leave it a little room (`if math.abs(p.lx) > 0.15`). With `services: "gamepad"` |

@@ -1,0 +1,12 @@
+// expect: ok
+language 0.14
+// pleamar#179: Return in a focused field is heard going down once and up, and held while it repeats.
+scene ReturnHeld {
+    surface { size: 360, 120; keyboard: on_demand }
+    fact downs = 0
+    fact ups = 0
+    fact submits = 0
+    fact held = 0
+    text q = ""
+    input q { at: 16, 16; width: 328; size: 14; color: #f5f7f5; placeholder: "Type…" }
+}
