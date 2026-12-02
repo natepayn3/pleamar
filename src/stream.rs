@@ -562,6 +562,14 @@ pub fn set_waker(to_render: Sender<crate::scene::ToRender>) {
     let _ = WAKER.set(Mutex::new(to_render));
 }
 
+/// The render is woken for a round: a capture outside the streams (the microphone) began or
+/// ended, and pleamar's pilot light is to be shown or taken away at once.
+pub fn wake_render() {
+    if let Some(w) = WAKER.get() {
+        let _ = w.lock().unwrap_or_else(|e| e.into_inner()).send(crate::scene::ToRender::Stream);
+    }
+}
+
 fn wake() {
     if !PENDING.swap(true, Ordering::AcqRel) {
         if let Some(w) = WAKER.get() {

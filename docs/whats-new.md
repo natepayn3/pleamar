@@ -2,6 +2,20 @@
 
 The highlights of each line of releases; every release, with what changed, is in [Releases](https://github.com/k4ditano/pleamar/releases).
 
+- **Pleamar's own pilot light, and what it will not record.** While a scene
+  captures —a camera, a monitor, a microphone—, pleamar draws a small pill in
+  the top right corner of each of its surfaces, after everything the scene
+  draws: a red dot for a camera or a monitor, an orange one for a microphone.
+  The scene cannot cover it, hide it, restyle it or fade it (an `opacity: 0`
+  on everything leaves it there), it takes no input, and a scene that captures
+  nothing is drawn exactly as before. `camera`, `screen` and `microphone` are
+  marked ⚠ wherever what a scene or plugin asks for is shown —the line printed
+  at start, `--approve`, and `--approve --json`, which also says `"sensitive":
+  true` and which in `"captures"`—. And on purpose, **what the speakers play is
+  never recorded**: an output's monitor (`….monitor` on Linux, WASAPI loopback
+  on Windows) is not listed as an input, and `microphone.open` refuses it with
+  an error that says so. Sharing the screen through the GNOME and KDE portal is
+  not there yet.
 - **A camera and a monitor, live.** `stream.open("cam", { camera = true })`
   and `stream.open("desk", { screen = "DP-1" })` make a live picture of the
   first camera or of a monitor, painted as any other: the newest frame only,

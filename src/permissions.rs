@@ -204,6 +204,12 @@ pub fn host_allowed(declared: &[String], to: &str, loopback: bool) -> Result<(),
     Err(format!("the scene does not let a live picture come from \"{to}\", another machine. If it should, declare it in the .plm: permissions {{ services: \"stream\"; hosts: \"{to}\" }}"))
 }
 
+/// A service that captures the person —the camera, the screen, the microphone—: marked with ⚠
+/// wherever what a scene or a plugin asks for is shown, so it stands out when approving.
+pub fn captures(service: &str) -> bool {
+    matches!(service.split('.').next().unwrap_or(service), "camera" | "screen" | "microphone")
+}
+
 /// What it asks for, said so that it is understood, and warning about what asking for everything is.
 pub fn describe(p: &Permissions) -> String {
     let list = |l: &[String], flag: &dyn Fn(&str) -> bool| match l {
@@ -214,7 +220,7 @@ pub fn describe(p: &Permissions) -> String {
     let is_interpreter = |o: &str| !o.contains(' ') && INTERPRETERS.contains(&o.rsplit('/').next().unwrap_or(o));
     // `say:*` tells any scene any of `--say`'s commands, `quit` among them.
     let says_to_all = |x: &str| x == "say:*";
-    let mut s = format!("commands: {} · services: {}", list(&p.commands, &is_interpreter), list(&p.services, &says_to_all));
+    let mut s = format!("commands: {} · services: {}", list(&p.commands, &is_interpreter), list(&p.services, &|x| says_to_all(x) || captures(x)));
     if !p.env.is_empty() {
         s.push_str(&format!(" · variables: {}", list(&p.env, &|x| loads_code(x))));
     }
@@ -273,6 +279,9 @@ pub fn ask(scene: &str, yes_to_all: bool, only: Option<&str>, json: bool) -> i32
                     "asks_nothing": p.permissions == Permissions::default(),
                     "commands": p.permissions.commands,
                     "services": p.permissions.services,
+                    // Whether it captures the person (camera, screen, microphone), and which.
+                    "sensitive": p.permissions.services.iter().any(|x| captures(x)),
+                    "captures": p.permissions.services.iter().filter(|x| captures(x)).collect::<Vec<_>>(),
                     "env": p.permissions.env,
                     "hosts": p.permissions.hosts,
                     "summary": describe(&p.permissions),
@@ -338,10 +347,19 @@ mod tests {
     }
 
     #[test]
+    fn what_captures_the_person_is_marked() {
+        let p = |services: &[&str]| Permissions { services: services.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let said = describe(&p(&["audio", "camera", "screen", "stream", "microphone"]));
+        assert!(said.contains("services: audio, camera ⚠, screen ⚠, stream, microphone ⚠"), "{said}");
+        assert!(!describe(&p(&["audio", "stream", "capture"])).contains('⚠'));
+        assert!(super::captures("microphone.*") && !super::captures("screens"));
+    }
+
+    #[test]
     fn listening_is_said_plainly() {
         let p = Permissions { services: vec!["microphone".into()], ..Default::default() };
         let said = describe(&p);
-        assert!(said.contains("services: microphone") && said.contains("🎙 microphone: it can listen"), "{said}");
+        assert!(said.contains("services: microphone ⚠") && said.contains("🎙 microphone: it can listen"), "{said}");
         assert!(!describe(&Permissions { services: vec!["audio".into()], ..Default::default() }).contains('🎙'));
     }
 

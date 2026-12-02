@@ -207,6 +207,18 @@ pub struct Capture {
 /// The captures open now, in the order they were opened: what `microphone.on` says.
 static OPEN: Mutex<Vec<Arc<Capture>>> = Mutex::new(Vec::new());
 
+/// Whether anything in the program listens now: what pleamar's own pilot light shows (`gpu::Pilot`).
+pub fn listening() -> bool {
+    !OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+}
+
+/// Why an output is not opened as an input. **Deliberately, pleamar does not record what the
+/// speakers play**: a monitor of an output (Linux) or a loopback of one (Windows' WASAPI) is
+/// never listed as an input, and opening one is this error.
+pub fn refused_output(name: &str) -> String {
+    format!("\"{name}\" is what an output plays (its monitor), not a microphone: pleamar does not record what the speakers play")
+}
+
 /// The inputs there are.
 pub fn devices() -> Result<Vec<Device>, String> {
     system::devices()
@@ -258,6 +270,8 @@ pub fn open(owner: &str, o: Options, tell: Box<dyn Fn(SysValue) + Send + Sync>) 
         Ok(Ok(device)) => {
             *cap.device.lock().unwrap() = device.clone();
             OPEN.lock().unwrap().push(cap.clone());
+            // Its pilot light, at once, even on a scene at rest.
+            crate::stream::wake_render();
             println!("microphone · {owner} listens to \"{device}\" ({} Hz, {} channel{})", o.rate, o.channels, if o.channels == 1 { "" } else { "s" });
             cap.say(None);
             report();
@@ -431,6 +445,7 @@ impl Capture {
         };
         println!("microphone · {} stopped listening to \"{}\" after {:.1} s{why}", self.owner, self.device.lock().unwrap(), self.opened.elapsed().as_secs_f64());
         OPEN.lock().unwrap().retain(|c| !std::ptr::eq(&**c, self));
+        crate::stream::wake_render();
         // A recording still going is saved, and said so; otherwise, that it is closed.
         if self.close().is_none() {
             self.say(None);
@@ -533,7 +548,9 @@ mod system {
         let host = cpal::default_host();
         let default = host.default_input_device().map(|d| id_of(&d));
         let list = host.input_devices().map_err(|e| e.to_string())?;
+        // Only inputs: an output opened as one would be WASAPI's loopback, what the speakers play.
         Ok(list
+            .filter(|d| d.supports_input())
             .map(|d| {
                 let id = id_of(&d);
                 Device { default: Some(&id) == default.as_ref(), name: d.to_string(), id }
@@ -553,6 +570,10 @@ mod system {
                 .ok_or_else(|| format!("there is no input \"{want}\""))?,
         };
         let name = input.to_string();
+        // An output would be opened in loopback: what the speakers play is never recorded.
+        if !input.supports_input() {
+            return Err(super::refused_output(&name));
+        }
         let config = input.default_input_config().map_err(|e| format!("{name}: {e}"))?;
         let (from_rate, from_channels) = (config.sample_rate(), config.channels());
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);

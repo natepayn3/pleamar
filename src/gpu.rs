@@ -194,6 +194,54 @@ pub struct DrawList {
     /// which instructions (see `ShapeMemo`).
     shape_memo: Vec<Option<Box<ShapeMemo>>>,
     shape_memo_for: (usize, usize),
+    /// While the scene captures, the pilot light pleamar draws over it (see `Pilot`).
+    pub pilot: Option<Pilot>,
+}
+
+/// While a scene captures —a camera, a monitor, a microphone—, pleamar's own pilot light: a
+/// small pill in the top right corner of each of the scene's surfaces shown, with a dot for
+/// each kind of capture on (red for a camera or a monitor, orange for a microphone). It is
+/// drawn after everything the scene draws and outside all its groups, so the scene can neither
+/// cover it, nor hide it, nor fade it with an opacity, nor restyle it; and it is no zone, so it
+/// takes no input. A scene that captures nothing draws exactly what it drew before.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pilot {
+    /// Camera, screen, microphone: which are on.
+    pub on: [bool; 3],
+    /// Where: the box of each surface shown on the scene's plane, and its zoom.
+    pub places: Vec<([f32; 4], f32)>,
+}
+
+impl Pilot {
+    /// A camera or a monitor (`#e5484d`), a microphone (`#f5a524`).
+    pub const RED: [f32; 3] = [0.898, 0.282, 0.302];
+    pub const ORANGE: [f32; 3] = [0.961, 0.647, 0.141];
+
+    /// On one surface (its box on the plane, its zoom): each rounded box to paint, in order,
+    /// as (x, y, width, height), its corner, its colour and its alpha. In the monitor's
+    /// logical pixels whatever the zoom: 8 tall, 6 from the top and right edges.
+    pub fn marks(&self, bounds: [f32; 4], zoom: f32) -> Vec<([f32; 4], f32, [f32; 3], f32)> {
+        let dots: Vec<[f32; 3]> = self.on.iter().zip([Self::RED, Self::RED, Self::ORANGE]).filter(|(on, _)| **on).map(|(_, c)| c).collect();
+        if dots.is_empty() {
+            return Vec::new();
+        }
+        let u = 1.0 / zoom.max(0.25);
+        let (h, r, gap, pad, margin) = (8.0 * u, 2.25 * u, 2.5 * u, 3.0 * u, 6.0 * u);
+        let n = dots.len() as f32;
+        let w = 2.0 * pad + n * 2.0 * r + (n - 1.0) * gap;
+        let (x, y) = (bounds[2] - margin - w, bounds[1] + margin);
+        let edge = 0.75 * u;
+        let mut out = vec![
+            // A light rim, so it reads on dark as on light; the pill on it.
+            ([x, y, w, h], h / 2.0, [1.0, 1.0, 1.0], 0.32),
+            ([x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge], h / 2.0 - edge, [0.07, 0.075, 0.09], 0.9),
+        ];
+        for (k, c) in dots.into_iter().enumerate() {
+            let cx = x + pad + r + k as f32 * (2.0 * r + gap);
+            out.push(([cx - r, y + h / 2.0 - r, 2.0 * r, 2.0 * r], r, c, 1.0));
+        }
+        out
+    }
 }
 
 /// A body's shape as it came out the last time it was worked out —before what
@@ -2328,6 +2376,29 @@ impl DrawList {
         }
     }
 
+    /// The pilot light (`Pilot`), last of all: outside every group, clip and transform.
+    fn draw_pilot(&mut self, c: Ctx) {
+        let Some(pilot) = self.pilot.take() else { return };
+        for &(bounds, zoom) in &pilot.places {
+            for (b, radius, rgb, a) in pilot.marks(bounds, zoom) {
+                let shape = crate::shapes::Shape::Rect { center: ((b[0] + b[2] * 0.5).into(), (b[1] + b[3] * 0.5).into()), half_size: ((b[2] * 0.5).into(), (b[3] * 0.5).into()), radius: radius.into() };
+                let mut p = shape.flatten_into(c, &mut self.points);
+                p.affine = Affine::IDENTITY;
+                let Some(sb) = p.bounds() else { continue };
+                let k = self.push_shape(p, 0.0);
+                self.element(0.0, [sb[0] - 2.0, sb[1] - 2.0, sb[2] + 2.0, sb[3] + 2.0], &[], |e| {
+                    Affine::IDENTITY.encode(&mut e[44..52]);
+                    e[1] = k as f32;
+                    e[2] = 1.0;
+                    e[3] = a;
+                    e[8..11].copy_from_slice(&rgb);
+                    e[41] = bevel_for(sb);
+                });
+            }
+        }
+        self.pilot = Some(pilot);
+    }
+
     fn element(&mut self, kind: f32, bounds: [f32; 4], clips: &[(usize, [f32; 4])], fill: impl FnOnce(&mut [f32])) {
         // What does not fall on the surface nor on any open popup does not exist.
         let frame = element_frame(bounds, self.size, &self.views);
@@ -3895,6 +3966,7 @@ impl DrawList {
         self.glass_cache.retain(|_, (_, used)| std::mem::take(used));
         self.neck_cache.retain(|_, (_, used)| std::mem::take(used));
         self.share_layers();
+        self.draw_pilot(c);
         if hud {
             // The instruments take the bottom strip, which was added for them.
             self.element(9.0, [0.0, size.1 - HUD_HEIGHT, size.0, size.1], &[], |e| Affine::IDENTITY.encode(&mut e[44..52]));
@@ -7965,5 +8037,35 @@ mod wants_tests {
         let source = format!("{}{}", shape.replace(line, "const ANY_GLASS: bool = false;"), crate::shaders::generate(&[]));
         let module = naga::front::wgsl::parse_str(&source).expect("it parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("it validates");
+    }
+}
+
+#[cfg(test)]
+mod pilot_tests {
+    use super::Pilot;
+
+    #[test]
+    fn the_pilot_is_a_pill_in_the_top_right_corner_with_a_dot_for_each_capture() {
+        let surface = [100.0, 50.0, 500.0, 350.0];
+        // Nothing on: nothing drawn.
+        assert!(Pilot { on: [false; 3], places: Vec::new() }.marks(surface, 1.0).is_empty());
+        // The camera and the microphone: the rim, the pill, a red dot and an orange one.
+        let p = Pilot { on: [true, false, true], places: Vec::new() };
+        let m = p.marks(surface, 1.0);
+        assert_eq!(m.len(), 4);
+        let (rim, _, _, _) = m[0];
+        assert_eq!(rim[3], 8.0, "8 tall");
+        assert!((rim[0] + rim[2] - (500.0 - 6.0)).abs() < 1e-4 && (rim[1] - 56.0).abs() < 1e-4, "{rim:?}: 6 from the top and right");
+        assert_eq!((m[2].2, m[3].2), (Pilot::RED, Pilot::ORANGE));
+        assert!(m[2].0[0] < m[3].0[0], "in order, left to right");
+        for (b, _, _, _) in &m[2..] {
+            assert!(b[0] >= rim[0] && b[0] + b[2] <= rim[0] + rim[2] && b[1] >= rim[1] && b[1] + b[3] <= rim[1] + rim[3], "a dot inside its pill");
+        }
+        // The screen too: three dots, wider. On a surface zoomed to 2, the same size on the monitor.
+        let three = Pilot { on: [true; 3], places: Vec::new() }.marks(surface, 1.0);
+        assert_eq!(three.len(), 5);
+        assert!(three[0].0[2] > rim[2]);
+        let zoomed = p.marks(surface, 2.0);
+        assert_eq!(zoomed[0].0[3], 4.0);
     }
 }

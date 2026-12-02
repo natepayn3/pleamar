@@ -298,8 +298,10 @@ scene Notices {
   needs `hosts: "host:port"`). Never swap a file per frame for this.
 - **The camera or a monitor, live**: the same picture, opened with
   `stream.open(NAME, { camera = true })` or `{ screen = "DP-1" }` and declared
-  `services: "camera"` / `"screen"`; draw a pilot light from `camera.on` /
-  `screen.on` (`sys.ask("camera.devices")`, `sys.ask("screen.outputs")` list them).
+  `services: "camera"` / `"screen"`; pleamar draws its own pilot light over the
+  scene while it captures (a pill top right, red/orange dots: nothing to do, and
+  nothing can hide it); `camera.on` / `screen.on` are for one of the scene's own
+  (`sys.ask("camera.devices")`, `sys.ask("screen.outputs")` list them).
 - **Pictures the logic has**: `image me = data "me"` (bytes from the logic),
   `sys.ask("clipboard.image")` for a copied picture, `sys.ask("files.pick", "open",
   "*.png")` for the desktop's own file chooser.
@@ -307,7 +309,8 @@ scene Notices {
   then `microphone.record("note.wav")` / `.stop()`, or `microphone.pipe(id)` to a
   program started with `spawn(…, { stdin = "open" })` (a speech-to-text reading
   16-bit PCM); `on("microphone", fn(e))` gives `e.level`, `e.state`, `e.saved`. Show
-  `service microphone { on: bool }` as an indicator. Never a sample in Luau.
+  `service microphone { on: bool }` as an indicator. Never a sample in Luau. An
+  output's monitor (what the speakers play) is never listed nor opened: on purpose.
 
 ## When the language falls short: your own shader
 

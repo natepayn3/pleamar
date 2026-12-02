@@ -125,11 +125,26 @@ fn app(i: &SinkInputInfo) -> Option<SysValue> {
     ]))
 }
 
+/// Whether a source is what an output plays —its monitor— and not an input. By any sign of
+/// it: the server says whose monitor it is, its name ends in `.monitor`, its `device.class` is
+/// `monitor`, or PipeWire's `media.class` says it is a sink's (`Audio/Sink`).
+pub fn plays_an_output(name: &str, monitor_of_sink: bool, device_class: Option<&str>, media_class: Option<&str>) -> bool {
+    monitor_of_sink
+        || name.to_ascii_lowercase().ends_with(".monitor")
+        || device_class.is_some_and(|c| c.eq_ignore_ascii_case("monitor"))
+        || media_class.is_some_and(|c| c.to_ascii_lowercase().starts_with("audio/sink") || c.to_ascii_lowercase().contains("monitor"))
+}
+
+fn is_monitor(s: &SourceInfo) -> bool {
+    let media_class = s.props.get_bytes(c"media.class").map(|b| String::from_utf8_lossy(b.strip_suffix(&[0]).unwrap_or(b)).trim().to_string());
+    plays_an_output(&s.name.to_string_lossy(), s.monitor_of_sink_index.is_some(), prop(&s.props, Prop::DeviceClass).as_deref(), media_class.as_deref())
+}
+
 fn report(server: &protocol::ServerInfo, sinks: &[SinkInfo], sources: &[SourceInfo], apps: &[SinkInputInfo]) -> SysValue {
     let default_sink = server.default_sink_name.as_ref();
     let default_source = server.default_source_name.as_ref();
     let sink = sinks.iter().find(|s| Some(&s.name) == default_sink).or(sinks.first());
-    let inputs: Vec<&SourceInfo> = sources.iter().filter(|s| s.monitor_of_sink_index.is_none()).collect();
+    let inputs: Vec<&SourceInfo> = sources.iter().filter(|s| !is_monitor(s)).collect();
     let source = inputs.iter().copied().find(|s| Some(&s.name) == default_source).or(inputs.first().copied());
     let device = |id: u32, name: String, default: bool| SysValue::Map(vec![("id".into(), SysValue::Num(id as f64)), ("name".into(), SysValue::Text(name)), ("default".into(), SysValue::Bool(default))]);
     SysValue::Map(vec![
@@ -380,13 +395,13 @@ pub fn level_service(dispatch: Box<dyn Fn(SysValue) + Send>) -> bool {
 }
 
 /// The inputs there are, for `microphone.devices()`: `(name, description, default)`. The
-/// monitors of the outputs are not inputs, and are not listed (they can be opened by name).
+/// monitors of the outputs are not inputs: they are not listed, and cannot be opened.
 pub fn sources() -> R<Vec<(String, String, bool)>> {
     let mut p = Pulse::connect("pleamar")?;
     let (server, _, sources) = p.state()?;
     Ok(sources
         .iter()
-        .filter(|s| s.monitor_of_sink_index.is_none())
+        .filter(|s| !is_monitor(s))
         .map(|s| (s.name.to_string_lossy().into_owned(), name_of(&s.description, &s.name), Some(&s.name) == server.default_source_name.as_ref()))
         .collect())
 }
@@ -405,12 +420,17 @@ pub fn record(device: Option<&str>, rate: u32, channels: u16, stop: &std::sync::
         None => sources.iter().find(|s| Some(&s.name) == server.default_source_name.as_ref()),
     };
     let Some(source) = source else {
-        let inputs: Vec<String> = sources.iter().filter(|s| s.monitor_of_sink_index.is_none()).map(|s| s.name.to_string_lossy().into_owned()).collect();
+        let inputs: Vec<String> = sources.iter().filter(|s| !is_monitor(s)).map(|s| s.name.to_string_lossy().into_owned()).collect();
         return Err(match device {
             Some(d) => format!("there is no input \"{d}\" (there are: {})", if inputs.is_empty() { "none".into() } else { inputs.join(", ") }),
             None => "there is no microphone".into(),
         });
     };
+    // What the speakers play is never recorded: a monitor named, or the default input when
+    // that is one (a machine with no microphone may have a monitor as its default).
+    if is_monitor(source) {
+        return Err(crate::microphone::refused_output(&source.name.to_string_lossy()));
+    }
     let described = name_of(&source.description, &source.name);
     let mut props = Props::new();
     props.set(Prop::MediaName, CString::new("microphone").unwrap_or_default());
@@ -449,6 +469,17 @@ pub fn record(device: Option<&str>, rate: u32, channels: u16, stop: &std::sync::
         if desc.channel == u32::MAX {
             match Command::read_tag_prefixed(&mut std::io::Cursor::new(&buf), p.version) {
                 Ok((_, Command::RecordStreamKilled(_))) => return Err(format!("the input \"{described}\" went away")),
+                // The default input it followed became a monitor, or somebody moved it onto one.
+                Ok((_, Command::RecordStreamMoved(m))) => {
+                    let name = m.device_name.to_string_lossy().into_owned();
+                    let monitor = match Pulse::connect("pleamar").and_then(|mut q| q.state()) {
+                        Ok((_, _, now)) => now.iter().find(|s| s.index == m.device_index).map_or_else(|| plays_an_output(&name, false, None, None), is_monitor),
+                        Err(_) => plays_an_output(&name, false, None, None),
+                    };
+                    if monitor {
+                        return Err(crate::microphone::refused_output(&name));
+                    }
+                }
                 Ok((_, Command::Error(e))) => return Err(format!("the sound server said {e:?}")),
                 _ => {}
             }
@@ -486,7 +517,7 @@ pub fn command(what: &str, args: &[SysValue]) -> R<()> {
     let mut p = Pulse::connect("pleamar")?;
     let (server, sinks, sources) = p.state()?;
     let sink = sinks.iter().find(|s| Some(&s.name) == server.default_sink_name.as_ref()).or(sinks.first());
-    let source = sources.iter().filter(|s| s.monitor_of_sink_index.is_none()).find(|s| Some(&s.name) == server.default_source_name.as_ref());
+    let source = sources.iter().filter(|s| !is_monitor(s)).find(|s| Some(&s.name) == server.default_source_name.as_ref());
     let out = |s: Option<&SinkInfo>| s.map(|s| (s.index, s.cvolume.channels().len(), level(&s.cvolume), s.muted)).ok_or("there is no output");
     let inp = |s: Option<&SourceInfo>| s.map(|s| (s.index, s.cvolume.channels().len(), level(&s.cvolume), s.muted)).ok_or("there is no input");
     match (what, args) {
@@ -553,6 +584,23 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// A connection to nobody's server: what is written goes to the other end, which the test holds.
+    #[test]
+    fn what_an_output_plays_is_no_microphone() {
+        // A sink's monitor, by any of its signs.
+        assert!(plays_an_output("alsa_output.pci-0000_08_00.6.analog-stereo.monitor", false, None, None));
+        assert!(plays_an_output("alsa_output.usb-Headset.analog-stereo.MONITOR", false, None, None));
+        assert!(plays_an_output("whatever", true, None, None));
+        assert!(plays_an_output("whatever", false, Some("monitor"), None));
+        assert!(plays_an_output("whatever", false, Some("sound"), Some("Audio/Sink")));
+        // Inputs: a microphone, a virtual source made for a test, a filter's.
+        assert!(!plays_an_output("alsa_input.usb-Raysound_Krom_Kimu_201411-00.mono-fallback", false, Some("sound"), Some("Audio/Source")));
+        assert!(!plays_an_output("pleamar_test_mic", false, None, Some("Audio/Source/Virtual")));
+        assert!(!plays_an_output("echo-cancel-source", false, Some("filter"), Some("Audio/Source")));
+        assert!(!plays_an_output("monitor-of-nothing-mic", false, None, None));
+        let said = crate::microphone::refused_output("alsa_output.x.monitor");
+        assert!(said.contains("alsa_output.x.monitor") && said.contains("does not record what the speakers play"), "{said}");
+    }
+
     fn silent_server() -> (Pulse, UnixStream) {
         let (a, b) = UnixStream::pair().unwrap();
         (Pulse { sock: BufReader::new(a), version: protocol::MAX_VERSION, seq: 1 }, b)

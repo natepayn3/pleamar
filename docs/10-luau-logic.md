@@ -201,7 +201,7 @@ microphone.close()                                        -- a recording going i
 
 | | |
 | --- | --- |
-| `microphone.devices()` | the inputs there are, `{ { id, name, default }, … }`. The monitors of the outputs are not listed (on Linux one can still be opened by its name: it records what plays) |
+| `microphone.devices()` | the inputs there are, `{ { id, name, default }, … }`. The monitors of the outputs are not inputs, and are not listed (nor can they be opened: below) |
 | `microphone.open(how)` | opens it, and answers once the system has (or errs with why: no such input, no microphone, the system refused). `device` an `id` from `devices()` —left out, the default input, followed if the default changes; one named is that one, and if it goes the capture ends with an error, never silently on another—; `rate` 8000 to 192000 (16000 by default, what speech recognition wants); `channels` 1 (default) or 2. One open per logic: opening again closes the one before |
 | `microphone.record(name)` | records from now on into a WAV (16-bit) named `name` —ending in `.wav`— inside the scene's own folder (the one `files` uses; no paths, no `..`), and answers its full path. One recording at a time: a new one ends the one before |
 | `microphone.stop()` | ends the recording: where it was saved and how many seconds, or nothing |
@@ -212,13 +212,31 @@ microphone.close()                                        -- a recording going i
 | `on("microphone", fn)` | told how it goes: `state` (`"open"`, `"closed"`, `"error"`), `level`, `device` (its name), `rate`, `channels`, `recording` (the path, or nil), `seconds` recorded, `piping` (the program's id, or nil), `dropped`, `error`, and when a recording is saved `saved` and `saved_seconds`. Only when something changes, and the level at most 20 times a second |
 
 **Privacy.** It needs `services: "microphone"`, which the startup line and
-`pleamar --approve` show with a 🎙 (a plugin's has to be approved, as always);
-without it, `microphone.open` errs saying what to declare. While anything in the
-program listens, the `microphone` service says so —`service microphone { on: bool;
-level: number }` and `microphone.on` in the scene, for an indicator that does not
-depend on the logic telling it— and each start and stop goes to the log with whose
-logic it was (`microphone · notes listens to "Blue Yeti" (16000 Hz, 1 channel)`).
-A logic reloaded closes what it opened, saving its recording.
+`pleamar --approve` show marked —`microphone ⚠`, and a 🎙 line— (a plugin's has
+to be approved, as always); without it, `microphone.open` errs saying what to
+declare. While anything in the program listens, **pleamar draws its own pilot
+light** over the scene —an orange dot in a small pill in the top right corner of
+each of its surfaces, that the scene cannot cover, hide or fade: see the
+reference, *Pleamar's pilot light*—. The `microphone` service says so too
+—`service microphone { on: bool; level: number }` and `microphone.on` in the
+scene, for an indicator of the scene's own that does not depend on the logic
+telling it— and each start and stop goes to the log with whose logic it was
+(`microphone · notes listens to "Blue Yeti" (16000 Hz, 1 channel)`). A logic
+reloaded closes what it opened, saving its recording.
+
+**What the speakers play is never recorded.** On purpose: a monitor of an output
+—on Linux, a source of the sound server whose name ends in `.monitor`, or that
+the server says is a sink's monitor (`device.class` `monitor`, PipeWire's
+`media.class` `Audio/Sink`)— is not an input. `microphone.devices()` and the
+`audio` service's `inputs` do not list it, and `microphone.open({ device = … })`
+naming one errs (`"…analog-stereo.monitor" is what an output plays (its monitor),
+not a microphone: pleamar does not record what the speakers play`); so does
+opening the default input when the default is a monitor, and a capture that
+follows the default and is moved onto one ends with that error, through
+`on("microphone", …)`. On Windows an output opened as an input would be WASAPI's
+loopback: only capture devices are listed or opened. A call's other side, or a
+video's sound, is not pleamar's to record. (`audio.level` reads how loud the
+output plays, a number, never the sound itself.)
 
 On Linux it is a record stream of the sound server (the same protocol as
 `audio.level`; the server converts to the rate and channels asked for). On
@@ -361,14 +379,16 @@ or `"screen"` —and not `"stream"`, which is for frames other programs send—.
 Undeclared, `stream.open` is an error that says what to write (`the scene gives
 no permission to use the 'camera' service … permissions { services: "camera" }`).
 They are printed with the rest when the scene starts, and shown by `--approve`
-(and `--approve --json`) for a plugin, so whoever runs a scene or approves a
-plugin sees that it can look through the camera or at the screen.
+(and `--approve --json`) for a plugin, marked —`camera ⚠`, `screen ⚠`, as
+`microphone ⚠`; the JSON says `"sensitive": true` and which in `"captures"`—, so
+whoever runs a scene or approves a plugin sees that it can look through the
+camera or at the screen.
 
 **While it captures, the scene knows it, and so does the log.** A scene that
 declares `"camera"` reads the fact **`camera.on`** (and one that declares
 `"screen"`, **`screen.on`**): true from the moment a source of it is opened until
-it is closed, ends or fails, set by the render without the logic. It is the
-pilot light the person should see, and the scene's to draw:
+it is closed, ends or fails, set by the render without the logic. It is for the
+scene's own pilot light, drawn as it likes:
 
 ```plm
 permissions { services: "camera" }
@@ -377,9 +397,14 @@ image cam { at: 0, 0; size: 640, 360; fit: cover }
 box { from: 12, 12; size: 10, 10; corner: 5; color: if(camera.on, #e5484d, #3a3f48) }
 ```
 
-And pleamar writes a line when it starts and when it stops, whatever the scene
-draws: `camera · cam: on, /dev/video0 (Integrated Camera) 1280×720 MJPG 30 fps`,
-`camera · cam: off`; `screen · desk: on, monitor DP-1`, `screen · desk: off`.
+**And pleamar draws its own, whatever the scene draws**: while a camera, a
+monitor or a microphone is captured, a small pill in the top right corner of
+each of the scene's surfaces, over everything, with a red dot for a camera or a
+monitor and an orange one for a microphone. The scene cannot cover it, hide it,
+fade it or restyle it (reference, *Pleamar's pilot light*). And it writes a line
+when each starts and when it stops: `camera · cam: on, /dev/video0 (Integrated
+Camera) 1280×720 MJPG 30 fps`, `camera · cam: off`; `screen · desk: on, monitor
+DP-1`, `screen · desk: off`.
 
 | | Camera | Screen |
 | --- | --- | --- |

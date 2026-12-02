@@ -240,7 +240,7 @@ library Clock strict {
 
 Asking for permissions without a `.luau` next to it is an error: there is nobody to use them.
 
-**A plugin's permissions are approved by whoever uses it.** Declaring them is not having them: `pleamar --approve scene.plm` shows what each plugin of that scene asks for, and asks. `--plugin Name` takes that one alone, `--yes` approves without asking (`pleamar --approve scene.plm --plugin Weather --yes`), and `--json` asks nothing and writes, for a program, each plugin's `name`, `logic`, `approved`, `asks_nothing`, `commands`, `services`, `env`, `hosts` and `summary` (after approving, with `--yes`). What is approved is stored outside the plugin, with the fingerprint of its logic, of what it asked for and of the files of its folder that its commands name (`node tools/usage.js`): if any of them changes, it goes back to unapproved. **Unapproved, a plugin runs with no permissions at all**, and its errors say why and how to approve it. An interpreter (`sh`, `python`…) comes out flagged: it is asking for everything; and so does a variable in `env:` that decides which code runs (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`…), which is the same thing. The scene one opens does not go through this: opening it is already deciding.
+**A plugin's permissions are approved by whoever uses it.** Declaring them is not having them: `pleamar --approve scene.plm` shows what each plugin of that scene asks for, and asks. `--plugin Name` takes that one alone, `--yes` approves without asking (`pleamar --approve scene.plm --plugin Weather --yes`), and `--json` asks nothing and writes, for a program, each plugin's `name`, `logic`, `approved`, `asks_nothing`, `commands`, `services`, `env`, `hosts`, `sensitive` (true when it asks for `camera`, `screen` or `microphone`), `captures` (which of them) and `summary` (after approving, with `--yes`). What is approved is stored outside the plugin, with the fingerprint of its logic, of what it asked for and of the files of its folder that its commands name (`node tools/usage.js`): if any of them changes, it goes back to unapproved. **Unapproved, a plugin runs with no permissions at all**, and its errors say why and how to approve it. What captures the person —`camera`, `screen`, `microphone`— comes out marked with ⚠ (`services: audio, camera ⚠`), here, in `--json`'s `summary` and in the line printed when a scene starts, so it stands out when approving. An interpreter (`sh`, `python`…) comes out flagged: it is asking for everything; and so does a variable in `env:` that decides which code runs (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`…), which is the same thing. The scene one opens does not go through this: opening it is already deciding.
 
 A library can also bring **what moves inside** —`prop`, `pose`, `gesture`, `posture`, `layer`— and **images and figures** (`image logo = file "logo.png", 16, 16`, `figure hat = file "hat.svg"`: the path is relative to the file that writes it, so the piece travels with it). All under its name, like its boundary. What it cannot do is draw outside a component, or hold loose rules: that belongs to the scene.
 
@@ -371,7 +371,7 @@ What each service brings is in the vocabulary (§17), and **asking it for what i
 | --- | --- |
 | `audio.volume` | 0 to 1 |
 | `audio.level` · `level` | how loud what plays is right now, 0 to 1: the loudest sample, up to 30 times a second. Not the volume: a silence is 0 whatever the slider says. Its own service, `service audio.level as vu { level: number }`, under the same `services: "audio"`; only with a sound server (PulseAudio or PipeWire) |
-| `microphone.on` · `level` · `recording` · `piping` · `device` | whether this program is listening to a microphone now —for an indicator the person can always see—, how loud it hears, 0 to 1 (up to 20 times a second), whether it records to a file or hands what it hears to a program, and which input it is. The logic opens it (`microphone.open`, see the logic's guide); the scene only shows it. Under `services: "microphone"`; with none open, `on` is false |
+| `microphone.on` · `level` · `recording` · `piping` · `device` | whether this program is listening to a microphone now —for an indicator of the scene's own; pleamar draws its own as well (*Pleamar's pilot light*)—, how loud it hears, 0 to 1 (up to 20 times a second), whether it records to a file or hands what it hears to a program, and which input it is. The logic opens it (`microphone.open`, see the logic's guide); the scene only shows it. Under `services: "microphone"`; with none open, `on` is false |
 | `battery.percent` | 0 to 100 |
 | `brightness.present` · `brightness.level` | the screen's backlight, 0 to 1. A machine with none says `present = false` |
 | `network.strength` | 0 to 100 |
@@ -906,7 +906,24 @@ logic](10-luau-logic.md), *Camera and screen*). Each is a service the scene
 declares, `permissions { services: "camera" }` or `"screen"`, and a scene that
 declares one reads **`camera.on`** or **`screen.on`**: true while a source of it
 is capturing, from when it is opened until it is closed, ends or fails. It is
-the pilot light to draw: `box { …; color: if(camera.on, #e5484d, #3a3f48) }`.
+for the scene's own pilot light: `box { …; color: if(camera.on, #e5484d, #3a3f48) }`.
+
+**Pleamar's pilot light.** Whatever the scene draws, while it captures —a camera,
+a monitor or a microphone open by its logic or a plugin's— pleamar draws its own
+indicator over it: a small pill, 8 pixels tall, 6 from the top right corner of
+each of the scene's surfaces shown (its windows and panels, each copy of a
+`screens: each`; not its popups, which open over a surface that already has it),
+with a dot for each kind of capture on: **red** for a camera, red for a monitor,
+**orange** for a microphone. It is drawn after everything of the scene and outside
+all its groups, clips and moves, so the scene cannot cover it, hide it, restyle
+it or fade it: an `opacity: 0` on everything leaves it there. It is in the
+monitor's pixels —at its scale, the same size whatever the surface's `zoom:`—,
+it is not a zone and takes no input (a click on it goes where it would have
+gone), and it comes and goes the moment the capture does, even on a scene at
+rest. The log still says each start and stop (`camera · cam: on, …`,
+`microphone · notes listens to …`). A scene that captures nothing is drawn
+exactly as before. The facts above are for an indicator of the scene's own,
+beside this one.
 
 ```plm
 scene Screencast {

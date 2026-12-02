@@ -775,6 +775,9 @@ pub fn run(
     let mut nest_changed: Vec<usize> = Vec::new();
     // The live sources (`stream:`) the drawing held last round, by their pictures' numbers.
     let mut streams_drawn: Vec<u32> = Vec::new();
+    // What of the program captures now —camera, screen, microphone—: pleamar's own pilot light
+    // is drawn over the scene while any is (`gpu::Pilot`).
+    let mut capturing_now = [false; 3];
     // A desk slot that came, went or moved (`NestEvent::DeskAt`): what it covers was not drawn in the
     // round before, so the whole picture is painted again that round (a scene at rest never showed it).
     let mut desk_moved: Vec<(usize, [f32; 3])> = Vec::new();
@@ -2409,7 +2412,11 @@ pub fn run(
             if let Some(k) = names.fact(&scene, fact) {
                 facts[k] = *v;
             }
+            if let Some(k) = crate::stream::CAPTURES.iter().position(|c| c.1 == *fact) {
+                capturing_now[k] = *v > 0.5;
+            }
         }
+        capturing_now[2] = crate::microphone::listening();
         // A list went past the rows its `for`s made (`language::rows`): the scene is read
         // again with more, and comes back as a `ToRender::Scene`.
         if !scene.rows.cut.is_empty() {
@@ -5209,6 +5216,22 @@ pub fn run(
         let open = |k: usize| scene.surfaces.get(k).and_then(|s| s.open.as_ref()).is_none_or(|e| e.is_true(Ctx { props: &props, facts: &facts, seen: None }));
         draw.views.clear();
         draw.views.extend(sheets.iter().filter(|l| open(l.view.surface)).map(|l| l.view.bounds()));
+        // The pilot light, on each of the scene's surfaces shown (not its popups, which come and
+        // go over a surface that has it). What it covers changes the drawing: it is made again.
+        let pilot = capturing_now.iter().any(|on| *on).then(|| {
+            let mut places: Vec<([f32; 4], f32)> = Vec::new();
+            for l in sheets.iter().filter(|l| l.view.popup.is_none() && open(l.view.surface)) {
+                let place = (l.view.bounds(), l.zoom);
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+            crate::gpu::Pilot { on: capturing_now, places }
+        });
+        if pilot != draw.pilot {
+            draw.pilot = pilot;
+            compose_memo = None;
+        }
         // What each popup wants now: open (and where) or not. One out of another (`parent:`)
         // only while that one is open; the parent is always written above it.
         let mut wants_all: Vec<Option<[i32; 4]>> = Vec::with_capacity(scene.popups.len());
