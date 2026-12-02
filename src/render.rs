@@ -5561,6 +5561,7 @@ pub fn run(
                     && m.seen.facts().all(|k| m.facts[k] == facts[k])
                     && m.seen.props().all(|k| m.props[k] == (props[k].x, props[k].v))
             });
+        let mut measured_in_frame = false;
         if !same_scene {
             // Something changed: the reader is told, now if its words are gathered, or soon.
             if reader_on && !draw.collect_texts {
@@ -5571,6 +5572,44 @@ pub fn run(
             let covers = |v: &crate::gpu::View| covers_its_monitor(&scene, v);
             draw.screen_edges = sheets.iter().any(|s| s.open) && sheets.iter().filter(|s| s.open).all(|s| covers(&s.view));
             draw.compose(to_paint, Ctx { seen: Some(&compose_seen), ..c }, &texts, &mut letters, view.clone(), size, op.hud);
+            // A text's box is never a frame behind its text (T12). A text that changed shows its
+            // new layout in the composing that measures it, and the boxes around it were worked
+            // out with the old measure: they are worked out again now and the drawing put together
+            // again, before it is painted. And a text whose box depends on it that had nothing yet
+            // to show (a new row's) is waited for a moment —the workshop lays out a line in well
+            // under a millisecond—, so the row does not come out squashed and empty first.
+            let mut workshop_came = false;
+            if draw.measure_waiting {
+                let patience = if filming { Duration::from_secs(10) } else { MEASURE_PATIENCE };
+                crate::text::workshop_idle(patience);
+                for m in rx.try_iter() {
+                    match m {
+                        ToRender::Workshop(p) => {
+                            letters.receive(*p);
+                            workshop_came = true;
+                        }
+                        m => held_back.push(m),
+                    }
+                }
+                if workshop_came {
+                    draw.forget_kept();
+                }
+            }
+            for _ in 0..2 {
+                let measured = take_measurements(&draw.measurements, &mut props);
+                if !measured && !workshop_came {
+                    break;
+                }
+                workshop_came = false;
+                if measured {
+                    measured_in_frame = true;
+                    rebind(&scene.behaviors, &awake.binds, &mut readers, &mut follows, &mut props, &facts, &absent_behaviors);
+                }
+                compose_seen.watch_clock(scene.clock.map(|p| p.0));
+                compose_seen.reset(facts.len(), props.len());
+                draw.compose(to_paint, Ctx { props: &props, facts: &facts, seen: Some(&compose_seen) }, &texts, &mut letters, view.clone(), size, op.hud);
+            }
+            let c = Ctx { props: &props, facts: &facts, seen: None };
             if crate::layout::on() {
                 crate::layout::texts(&draw.texts_seen, sheets.iter().filter(|s| s.open).map(|s| (s.view.bounds(), covers(&s.view))).collect());
             }
@@ -5708,6 +5747,9 @@ pub fn run(
             m.selected = draw.selected;
             m.signal_times.clone_from(&draw.signal_times);
         }
+        // (Again: a measure taken in the composing may have moved what they read.)
+        let c = Ctx { props: &props, facts: &facts, seen: None };
+        let open = |k: usize| scene.surfaces.get(k).and_then(|s| s.open.as_ref()).is_none_or(|e| e.is_true(c));
         // The terminals as the scene wants them now: started, ended, each at its
         // size; and what they say, told to the scene.
         if !draw.terminals.is_empty() || crate::terminal::with(|r| !r.sessions.is_empty()) {
@@ -7034,14 +7076,10 @@ pub fn run(
 
         // What the texts measured goes into their properties: the coming frame,
         // the box that depends on them already knows it.
-        let mut measure_changed = false;
-        for (p, v) in &draw.measurements {
-            let a = &mut props[p.0 as usize];
-            if (a.x - v).abs() > 0.01 {
-                a.set(*v);
-                measure_changed = true;
-            }
-        }
+        // (Already in the composing, see T12 above; this is what changed in its last pass. A
+        // measure taken in the frame keeps it awake one round more all the same: what follows
+        // it with a spring has to be told where to go.)
+        let measure_changed = take_measurements(&draw.measurements, &mut props) || measured_in_frame;
 
         // ── 4. measure ──────────────────────────────────────────
         //  What was asked to be recorded, frame by frame: it is how you check that an
@@ -7277,6 +7315,49 @@ pub fn run(
             }
             // Still now: if something overflowed, this is what stays watching.
             draw.report_pending();
+        }
+    }
+}
+
+/// How long a frame waits for the workshop to lay out a text whose box depends on it and
+/// that has nothing yet to show (T12). A line takes it well under a millisecond, a long
+/// reply in markdown one or two; past this the frame goes without it, as before.
+const MEASURE_PATIENCE: Duration = Duration::from_millis(4);
+
+/// What the texts measured, into their properties. Whether any changed.
+fn take_measurements(measurements: &[(crate::scene::PropId, f32)], props: &mut [Animated]) -> bool {
+    let mut changed = false;
+    for (p, v) in measurements {
+        let a = &mut props[p.0 as usize];
+        if (a.x - v).abs() > 0.01 {
+            a.set(*v);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// What is bound (`let`s, a layout's sums, a sort, a keyed list's places), worked out again
+/// for what changed since the pass after the springs: the measures a composing has just
+/// taken, so the drawing put together again places the boxes around them where they go.
+fn rebind(behaviors: &[Behavior], binds: &[u32], readers: &mut Readers, follows: &mut Follows, props: &mut [Animated], facts: &[f32], absent: &[std::ops::Range<usize>]) {
+    readers.look(2, behaviors, facts, props, absent);
+    for &k in binds {
+        let k = k as usize;
+        if !readers.dirty[k] || absent.iter().any(|r| r.contains(&k)) {
+            continue;
+        }
+        match &behaviors[k] {
+            Behavior::Bind { prop, to } => {
+                let v = follows.kept_or_value(true, k, to, props, facts);
+                if props[prop.0 as usize].x.to_bits() != v.to_bits() {
+                    readers.touch(*prop);
+                }
+                props[prop.0 as usize].set(v);
+            }
+            Behavior::Sort { keys, ord, pos } => run_sort(keys, ord, pos, props, facts, |p| readers.touch(p)),
+            Behavior::Places { places, lengths, start, at } => crate::scene::run_places(places, lengths, start, at, props, facts, |p| readers.touch(p)),
+            _ => {}
         }
     }
 }

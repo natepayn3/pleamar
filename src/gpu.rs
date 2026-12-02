@@ -72,6 +72,9 @@ pub struct DrawList {
     size: (f32, f32),
     /// What the texts that asked for it have measured: property and value.
     pub measurements: Vec<(PropId, f32)>,
+    /// A text whose box depends on it (`measure`) asked the workshop for its first layout
+    /// in this composing, and had none to show meanwhile: what it measures is on its way.
+    pub measure_waiting: bool,
     /// The text fields, as they ended up: to know where a click falls.
     pub fields: Vec<PlacedField>,
     /// The terminals laid out this frame (see `PlacedTerminal`).
@@ -2577,6 +2580,7 @@ impl DrawList {
         self.reads.reset(c.facts.len(), c.props.len());
         let (mut copied, mut made) = (0u32, 0u32);
         self.measurements.clear();
+        self.measure_waiting = false;
         self.fields.clear();
         self.terminals.clear();
         self.selectable.clear();
@@ -3654,7 +3658,10 @@ impl DrawList {
                     let text: &str = &text;
                     let (most_lines, left_aligned) = (key.max_lines(), key.left_aligned());
                     // It is ordered even if not visible: so that when it appears, it is already there.
-                    let Some(m) = tip.layout(idx, key) else { continue };
+                    let Some(m) = tip.layout(idx, key) else {
+                        self.measure_waiting |= measure.is_some();
+                        continue;
+                    };
                     if let Some((w, h)) = measure {
                         self.measurements.push((*w, m.size.0));
                         self.measurements.push((*h, m.size.1));

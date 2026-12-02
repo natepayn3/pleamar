@@ -1,0 +1,15 @@
+// A chat whose rows' boxes are as tall as their texts: a row comes, and its text grows a
+// line at a time, as a reply streams. Every frame, each letter is inside its row's box
+// (T12, see `tests/text_box_same_frame.rs`).
+scene text_box_same_frame {
+    surface { size: 300, 300; kind: window; title: "text box" }
+    model said max 8 { id: number; text: text }
+    body { color: #ffffff;  box { from: 0, 0; size: 300, 300 } }
+    column thread { at: 0, 0; padding: 10; gap: 6
+        for m in said key m.id {
+            column { padding: 8; fill: #ddeeff
+                text m.text { width: 240; size: 13; color: #000000; lines: 0 }
+            }
+        }
+    }
+}
