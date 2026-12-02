@@ -1440,7 +1440,7 @@ impl FixedSource {
             let stamp = std::fs::metadata(&self.path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
             if stamp.is_some() && stamp != self.stamp {
                 // A half-written file fails to decode: it is tried again next time.
-                if let Ok(img) = image::open(&self.path) {
+                if let Ok(img) = crate::picture::open(&self.path) {
                     self.picture = Some(std::sync::Arc::new(img.to_rgba8()));
                     self.stamp = stamp;
                     self.version += 1;

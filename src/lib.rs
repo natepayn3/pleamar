@@ -53,6 +53,7 @@ mod logic;
 #[cfg(feature = "luau")]
 mod logic_luau;
 mod permissions;
+mod picture;
 mod platform;
 mod probe;
 mod report;

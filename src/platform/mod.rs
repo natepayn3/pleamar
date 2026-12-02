@@ -1295,7 +1295,7 @@ pub fn clipboard_picture() -> Option<Vec<u8>> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Some(bytes);
         }
-        let picture = image::load_from_memory(&bytes).ok()?;
+        let picture = crate::picture::decode(&bytes).ok()?;
         let mut png = Vec::new();
         picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
         return Some(png);

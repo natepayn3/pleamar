@@ -3231,7 +3231,7 @@ fn drag_icon(d: &Drags, path: &str) -> Option<(wl_surface::WlSurface, WlBuffer, 
         let (px, w, h) = crate::text::svg_icon(&data, crate::text::DRAG_SVG_SIDE)?;
         (px, w, h, true)
     } else {
-        let img = image::open(path).ok()?.to_rgba8();
+        let img = crate::picture::open(path).ok()?.to_rgba8();
         let (w, h) = img.dimensions();
         (img.into_raw(), w, h, false)
     };

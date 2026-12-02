@@ -11,11 +11,11 @@ Two crates offer a copyleft licence **as one of several options**, so the
 permissive one is the one taken: `r-efi` (MIT, taken) and `self_cell` (Apache-2.0,
 taken). Neither reaches this code either way.
 
-300 crates, by licence:
+301 crates, by licence:
 
 | Licence | Crates |
 | --- | --- |
-| `MIT OR Apache-2.0` | 147 |
+| `MIT OR Apache-2.0` | 148 |
 | `MIT` | 59 |
 | `Apache-2.0 OR MIT` | 35 |
 | `Zlib OR Apache-2.0 OR MIT` | 10 |
@@ -141,6 +141,7 @@ taken). Neither reaches this code either way.
 | jni-sys | 0.4.1 | `MIT OR Apache-2.0` |
 | jni-sys-macros | 0.4.1 | `MIT OR Apache-2.0` |
 | jobserver | 0.1.35 | `MIT OR Apache-2.0` |
+| jpeg-decoder | 0.3.2 | `MIT OR Apache-2.0` |
 | js-sys | 0.3.105 | `MIT OR Apache-2.0` |
 | khronos-egl | 6.0.0 | `MIT/Apache-2.0` |
 | khronos_api | 3.1.0 | `Apache-2.0` |

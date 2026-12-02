@@ -2467,7 +2467,7 @@ fn rasterize_sheet(data: &[u8], is_svg: bool, grid: (u32, u32), cell: (u32, u32)
     if is_svg {
         return rasterize_bytes(data, true, px, sharp);
     }
-    let img = image::load_from_memory(data).ok()?;
+    let img = crate::picture::decode(data).ok()?;
     let (w, h) = (img.width(), img.height());
     let mut sheet = image::RgbaImage::new(px.0, px.1);
     for row in 0..grid.1 {
@@ -2493,7 +2493,7 @@ fn rasterize_bytes(data: &[u8], is_svg: bool, px: (u32, u32), sharp: bool) -> Op
         resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k).post_translate(dx, dy), &mut canvas.as_mut());
         return Some(canvas.take()); // tiny-skia already premultiplies
     }
-    Some(fit_decoded(image::load_from_memory(data).ok()?, px, sharp))
+    Some(fit_decoded(crate::picture::decode(data).ok()?, px, sharp))
 }
 
 #[cfg(test)]
