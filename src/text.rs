@@ -2050,6 +2050,11 @@ impl Texts {
     }
 
     fn live_image(&mut self, k: usize, name: &str, size: (u32, u32)) -> Option<AtlasSlot> {
+        // A live source (`stream:NAME`): its own texture on the card, never the atlas nor the
+        // workshop, at the size of its frames. Nothing until its first frame is there.
+        if let Some(source) = name.strip_prefix("stream:") {
+            return crate::stream::slot(source).map(|(page, width, height)| AtlasSlot { x: 0, y: 0, width, height, page });
+        }
         let name = &name.to_owned();
         let size = &size;
         if let Some(r) = &mut self.recording {

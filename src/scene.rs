@@ -3442,6 +3442,9 @@ pub enum ToRender {
     /// service to tell a new picture from the same one again: answered
     /// without a round, at rest too.
     Thumbnails,
+    /// A live picture source (`stream:NAME`) has a frame ready, or has closed: the render takes
+    /// it (`crate::stream::take`). Sent once until it is taken, however many frames come.
+    Stream,
     /// The name of the key, what it types if it types anything, and what it was pressed with.
     /// And its evdev code, to hand it to a window of the scene's compositor (0 if made up).
     Key(String, Option<String>, Mods, u32),

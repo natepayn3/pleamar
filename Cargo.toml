@@ -31,6 +31,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # The baseline JPEGs that send each colour in a scan of its own, which image's zune-jpeg 0.5.15
 # draws as stripes (src/picture.rs): only those. Without rayon: one picture, one thread.
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# The frames of a live picture (`stream:`), JPEG straight to RGBA: the decoder `image` uses, reached directly
+# (already in the tree through it) so its output is the four bytes a pixel the card takes, with no copy after.
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "x86", "neon"] }
 # The sounds a scene plays itself are WAV, read here, or Ogg Vorbis, read with this.
 lewton = "0.10"
 mlua = { version = "0.12", features = ["luau", "send"], optional = true }

@@ -2262,6 +2262,7 @@ dependencies = [
  "wl-clipboard-rs",
  "xkeysym",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

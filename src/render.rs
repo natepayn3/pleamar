@@ -773,6 +773,8 @@ pub fn run(
     // are still being made at the new size —it keeps showing the last frame, not one without words—.
     let mut zoom_hold: Option<Instant> = None;
     let mut nest_changed: Vec<usize> = Vec::new();
+    // The live sources (`stream:`) the drawing held last round, by their pictures' numbers.
+    let mut streams_drawn: Vec<u32> = Vec::new();
     // A desk slot that came, went or moved (`NestEvent::DeskAt`): what it covers was not drawn in the
     // round before, so the whole picture is painted again that round (a scene at rest never showed it).
     let mut desk_moved: Vec<(usize, [f32; 3])> = Vec::new();
@@ -1889,6 +1891,8 @@ pub fn run(
                 }
                 #[cfg(not(target_os = "linux"))]
                 ToRender::Thumbnails => {}
+                // A live source's frame: taken below, before the drawing is made.
+                ToRender::Stream => {}
                 ToRender::KeyRepeat(r) => key_repeat = r,
                 ToRender::Ime(input) => {
                     last_activity = crate::clock::now();
@@ -5488,6 +5492,15 @@ pub fn run(
         if crate::platform::film::on() && crate::agent::describing_to().is_some() {
             draw.collect_texts = true;
         }
+        // The live sources' frames ready now (`stream:NAME`), and those closed. One whose first
+        // frame comes, whose size changes or that goes changes what is drawn: the drawing is made
+        // again. Otherwise only the boxes it is drawn in are painted again, below.
+        let streams = if gpu.is_some() { crate::stream::take() } else { Default::default() };
+        if streams.reshaped {
+            compose_memo = None;
+            draw.forget_kept();
+            previous.forget();
+        }
         let term_versions = crate::terminal::versions(&draw.terminals);
         let same_scene = !draw.timed
             && !draw.particles_alive
@@ -5852,13 +5865,14 @@ pub fn run(
             draw.forget_kept();
         }
         // (What is written to the card waits in memory for the next thing submitted to it.)
-        let wrote = !letters.pending_upload.is_empty() || !letters.pending_masks.is_empty() || !letters.pending_pictures.is_empty() || !same_scene;
+        let wrote = !letters.pending_upload.is_empty() || !letters.pending_masks.is_empty() || !letters.pending_pictures.is_empty() || !same_scene || !streams.is_empty();
         let (rows, letter_rows) = letters.rows_used();
         g.fit_atlas(rows);
         g.fit_glyphs(letter_rows);
         g.upload_atlas(&mut letters.pending_upload);
         g.upload_glyphs(&mut letters.pending_masks);
         g.upload_pictures(&mut letters.pending_pictures, &mut letters.dropped_pictures);
+        let streams_shown = if streams.is_empty() { Vec::new() } else { g.upload_streams(streams) };
         #[cfg(target_os = "linux")]
         g.fit_thumbnails(&mut letters.pending_fit);
         #[cfg(not(target_os = "linux"))]
@@ -5910,6 +5924,21 @@ pub fn run(
         }
         let all_changed = !known || op.hud || lit.is_none() || std::mem::take(&mut desk_repaint);
         changed.extend(lit.unwrap_or_default());
+        // A live source's new frame changes the boxes it is drawn in, and nothing else; its
+        // feeder is told it was painted (`seen N`), and its buffer goes back to it.
+        if !streams_shown.is_empty() {
+            let pages: Vec<u32> = streams_shown.iter().map(|s| s.0).collect();
+            changed.extend(draw.picture_boxes(&pages));
+            for (page, seq, buffer) in streams_shown {
+                crate::stream::shown(page, seq, buffer);
+            }
+        }
+        // Which sources the drawing holds: one not drawn is not decoded until it is again.
+        let drawn_streams: Vec<u32> = draw.picture_marks.iter().map(|m| m.1).filter(|p| *p > crate::stream::PAGE_BASE).collect();
+        if drawn_streams != streams_drawn {
+            crate::stream::note_drawn(&drawn_streams);
+            streams_drawn = drawn_streams;
+        }
         // A window that drew something new changes what its box covers, and nothing else.
         for slot in std::mem::take(&mut nest_changed) {
             changed.extend(draw.windows_drawn.iter().filter(|w| w.0 == slot).map(|(_, d, affine)| {

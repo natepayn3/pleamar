@@ -96,6 +96,13 @@ declare hit: {
 	first: (x: number, y: number, r: number, those: { any }) -> number?,
 }
 
+declare stream: {
+	open: (name: string, how: { connect: string?, spawn: { string }?, file: string?, fps: number?, loop: boolean?, wait: number?, answers: boolean?, cwd: string?, colour: string?, range: string? }) -> (),
+	push: (name: string, bytes: string) -> (),
+	close: (name: string) -> boolean,
+	info: (name: string) -> { [string]: any }?,
+}
+
 declare sound: {
 	play: (file: string, how: PleamarHow?) -> number,
 	tone: (tone: PleamarTone) -> number,

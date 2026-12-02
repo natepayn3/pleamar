@@ -1292,6 +1292,17 @@ impl Pending {
 }
 
 impl DrawList {
+    /// The boxes (in the scene's plane) where these pictures of their own are drawn now: what a
+    /// live source's new frame changes, and nothing else.
+    pub fn picture_boxes(&self, pages: &[u32]) -> Vec<[f32; 4]> {
+        self.picture_marks
+            .iter()
+            .filter(|(_, page)| pages.contains(page))
+            .filter_map(|(at, _)| self.elements.get(*at as usize * PER_ELEMENT + 4..*at as usize * PER_ELEMENT + 8))
+            .map(|e| [e[0] - 1.0, e[1] - 1.0, e[2] + 1.0, e[3] + 1.0])
+            .collect()
+    }
+
     /// Where a press's light (and its ripple, with `ripple`) can be seen: the
     /// boxes of the glass that catches it —`highlight:` above zero, or `ripple:`
     /// for the ripple—. Nothing else draws them (see `shape.wgsl`). Empty, none
@@ -4268,6 +4279,10 @@ pub struct Gpu {
     /// Pictures too big for the atlas, each a texture of its own, by number:
     /// it, its view, and the scene's group with it as binding 7.
     pictures: std::collections::HashMap<u32, (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    /// The planes of the live sources fed YUV, by their picture's number, and the pass that
+    /// paints them as colour into it (`crate::stream`).
+    stream_planes: std::collections::HashMap<u32, crate::stream::Planes>,
+    stream_yuv: Option<crate::stream::YuvPass>,
 }
 
 /// The card the compositor paints with, by its PCI address (`0000:01:00.0`), if
@@ -4948,7 +4963,7 @@ impl Gpu {
         }).create_view(&Default::default());
         let no_backdrop_group = Self::build_backdrop_group(&device, &pipeline, &nothing, &nothing, &sampler);
         #[allow(unused_mut)]
-        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: wants.code.clone(), lens_image: Default::default(), built_for_image: wants.picture, built_for_glass: wants.glass, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default() };
+        let mut g = Gpu { _gl_instance: gl_instance, effects_off, lens, blur, blur_sampler, blur_values: crate::blur::DEFAULT_VALUES, no_backdrop_group, can_copy, own_frames: Default::default(), adapter, device, queue, format, alpha, non_blocking, pipeline, late, veil: [veil_cut, veil_add], erase, soften, pipeline_layout, user_code: wants.code.clone(), lens_image: Default::default(), built_for_image: wants.picture, built_for_glass: wants.glass, lens_epoch: 0, shapes_buffer, elements_buffer, points_buffer, stops_buffer, atlas, atlas_view, glyphs, glyphs_view, windows, windows_view, windows_dims: (1, 1, 1), #[cfg(target_os = "linux")] dmabufs: Default::default(), #[cfg(target_os = "linux")] copies: Default::default(), #[cfg(target_os = "linux")] yuv: None, #[cfg(target_os = "linux")] thumbs: Default::default(), #[cfg(target_os = "linux")] fit: None, #[cfg(target_os = "linux")] hash: None, #[cfg(target_os = "linux")] summer: None, last_submission: Default::default(), render_modifiers: Vec::new(), sampler, backdrop_sampler, capacity: (INITIAL_SHAPES * PER_SHAPE, INITIAL_ELEMENTS * PER_ELEMENT, INITIAL_POINTS, INITIAL_STOPS), limit, limit_warned: false, scene_group, no_layers_group, no_picture_view, pictures: Default::default(), stream_planes: Default::default(), stream_yuv: None };
         #[cfg(target_os = "linux")]
         if first.is_none() {
             g.render_modifiers = g.bgra_modifiers(ash::vk::FormatFeatureFlags::COLOR_ATTACHMENT);
@@ -6185,6 +6200,73 @@ impl Gpu {
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         }
+    }
+
+    /// The live sources' new frames, each into its own texture (`crate::stream`): made again only
+    /// when its size or its kind changes, written as it is (RGBA, BGRA), or its YUV planes painted
+    /// into it as colour. And those closed, let go. What each frame was, with its buffer back, for
+    /// its source to be told it was painted and to decode the next one into.
+    pub fn upload_streams(&mut self, taken: crate::stream::Taken) -> Vec<(u32, u64, Option<Vec<u8>>)> {
+        use crate::stream::Pixels;
+        for page in &taken.gone {
+            self.pictures.remove(page);
+            self.stream_planes.remove(page);
+        }
+        let most = self.device.limits().max_texture_dimension_2d;
+        let mut done = Vec::new();
+        for (page, f) in taken.frames {
+            let (w, h) = (f.width, f.height);
+            if w == 0 || h == 0 || w > most || h > most {
+                eprintln!("stream · a frame of {w}×{h} does not fit on this card (at most {most} a side)");
+                continue;
+            }
+            let format = match f.pixels {
+                Pixels::Bgra(_) => wgpu::TextureFormat::Bgra8Unorm,
+                _ => wgpu::TextureFormat::Rgba8Unorm,
+            };
+            if self.pictures.get(&page).is_none_or(|(t, ..)| (t.width(), t.height(), t.format()) != (w, h, format)) {
+                let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("live picture"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let v = t.create_view(&Default::default());
+                let g = Self::build_scene_group(&self.device, &self.pipeline, &self.shapes_buffer, &self.elements_buffer, &self.points_buffer, &self.stops_buffer, &self.atlas_view, &self.glyphs_view, &self.sampler, &self.windows_view, &v);
+                self.pictures.insert(page, (t, v, g));
+            }
+            match &f.pixels {
+                Pixels::Rgba(px) | Pixels::Bgra(px) => {
+                    self.stream_planes.remove(&page);
+                    let (t, ..) = &self.pictures[&page];
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        px,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: None },
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    );
+                }
+                Pixels::I420(px, colour) | Pixels::Nv12(px, colour) => {
+                    let nv12 = matches!(f.pixels, Pixels::Nv12(..));
+                    let yuv = self.stream_yuv.get_or_insert_with(|| crate::stream::YuvPass::new(&self.device));
+                    if self.stream_planes.get(&page).is_none_or(|p| (p.size, p.nv12) != ((w, h), nv12)) {
+                        self.stream_planes.insert(page, yuv.planes(&self.device, (w, h), nv12));
+                    }
+                    yuv.paint(&self.device, &self.queue, &self.stream_planes[&page], px, *colour, &self.pictures[&page].1);
+                }
+            }
+            let seq = f.seq;
+            let buffer = match f.pixels {
+                Pixels::Rgba(b) => Some(b),
+                _ => None,
+            };
+            done.push((page, seq, buffer));
+        }
+        done
     }
 
     /// What is going to be painted, to the card. If it does not fit, the

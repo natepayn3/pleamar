@@ -54,6 +54,7 @@ mod logic;
 mod logic_luau;
 mod permissions;
 mod picture;
+mod stream;
 mod platform;
 mod probe;
 mod report;
@@ -618,6 +619,7 @@ pub fn run_with(options: Vec<String>) {
     let blocked = Arc::new(AtomicBool::new(false));
     let (to_render, from_render) = channel();
     terminal::set_waker(to_render.clone());
+    stream::set_waker(to_render.clone());
     let _ = QUIT_TX.set(std::sync::Mutex::new(to_render.clone()));
     // The thumbnails service's frames on the card, summed by the render.
     #[cfg(target_os = "linux")]

@@ -33,7 +33,7 @@ pub fn open(path: impl AsRef<std::path::Path>) -> ImageResult<DynamicImage> {
 
 /// Whether these bytes are a baseline (or extended) JPEG of several colours whose first scan does not
 /// carry them all. Only the headers before that scan are read.
-fn scans_one_colour_at_a_time(data: &[u8]) -> bool {
+pub(crate) fn scans_one_colour_at_a_time(data: &[u8]) -> bool {
     if !data.starts_with(&[0xFF, 0xD8]) {
         return false;
     }

@@ -101,6 +101,8 @@ struct Shared {
     frames: bool,
     /// The sounds it has started, to stop the ones still going when it is reloaded.
     sounds: Vec<u32>,
+    /// The live picture sources it opened (`stream.open`), closed when it is reloaded.
+    streams: Vec<String>,
     /// The keys held down now, by their plain names: `held("Left")`.
     held: std::collections::HashSet<String>,
     /// Where the mouse is on the scene, if it is over it, and which of its
@@ -410,6 +412,53 @@ impl Writer {
 
 /// Where a program the logic starts runs: the scene's folder, or `{ cwd = "tools" }`
 /// (relative to it, or absolute).
+/// A local connection to a feeder, made on the source's own thread: `unix:/path` (where there are
+/// Unix sockets), or `host:port` on this machine only (127.0.0.1, ::1, localhost). Tried again
+/// for `wait` while nobody answers: a feeder started just before is still opening its socket.
+fn stream_dial(to: &str, wait: Duration) -> Result<crate::stream::Feed, String> {
+    use crate::stream::Feed;
+    if let Some(path) = to.strip_prefix("unix:") {
+        #[cfg(unix)]
+        {
+            let path = std::path::PathBuf::from(path);
+            return Ok(Feed::Dial(Box::new(move || {
+                let until = Instant::now() + wait;
+                let s = loop {
+                    match std::os::unix::net::UnixStream::connect(&path) {
+                        Ok(s) => break s,
+                        Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                        Err(e) => return Err(format!("cannot connect to {}: {e}", path.display())),
+                    }
+                };
+                let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
+                let (answer, cut) = (s.try_clone().map_err(|e| e.to_string())?, s.try_clone().map_err(|e| e.to_string())?);
+                Ok(Feed::Connection { read: Box::new(s), answer: Some(Box::new(answer)), cut: Some(Box::new(move || drop(cut.shutdown(std::net::Shutdown::Both)))) })
+            })));
+        }
+        #[cfg(not(unix))]
+        return Err(format!("there are no Unix sockets on this system: connect to \"127.0.0.1:port\" (or spawn the feeder), not \"unix:{path}\""));
+    }
+    use std::net::ToSocketAddrs;
+    let addresses: Vec<std::net::SocketAddr> = to.to_socket_addrs().map_err(|e| format!("\"{to}\" is not host:port ({e})"))?.collect();
+    if addresses.is_empty() || !addresses.iter().all(|a| a.ip().is_loopback()) {
+        return Err(format!("a live picture comes from this machine: \"{to}\" is not 127.0.0.1, ::1 or localhost"));
+    }
+    Ok(Feed::Dial(Box::new(move || {
+        let until = Instant::now() + wait;
+        let s = loop {
+            match std::net::TcpStream::connect(&addresses[..]) {
+                Ok(s) => break s,
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => return Err(format!("cannot connect to {}: {e}", addresses[0])),
+            }
+        };
+        let _ = s.set_nodelay(true);
+        let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
+        let (answer, cut) = (s.try_clone().map_err(|e| e.to_string())?, s.try_clone().map_err(|e| e.to_string())?);
+        Ok(Feed::Connection { read: Box::new(s), answer: Some(Box::new(answer)), cut: Some(Box::new(move || drop(cut.shutdown(std::net::Shutdown::Both)))) })
+    })))
+}
+
 fn working_folder(scene: &std::path::Path, how: Option<&mlua::Table>) -> std::path::PathBuf {
     match how.and_then(|t| t.get::<Option<String>>("cwd").ok().flatten()) {
         Some(d) if std::path::Path::new(&d).is_absolute() => std::path::PathBuf::from(d),
@@ -795,6 +844,8 @@ impl LuauScript {
         for id in c.sounds.drain(..) {
             crate::platform::sound::stop(Some(id));
         }
+        // And the live pictures it fed: their readers end, their feeders are cut.
+        crate::stream::close_all(&std::mem::take(&mut c.streams));
         c.handlers.clear();
         c.timers.clear();
         c.processes.clear();
@@ -1249,7 +1300,9 @@ impl LuauScript {
             let theirs = what.split_once(':').map_or(what.as_str(), |(_, n)| n);
             // A scene brought in hears the keyboard and the rest as it would alone: they are nobody's.
             let input = brought && matches!(what.as_str(), "key" | "key_down" | "key_up" | "focus" | "blur" | "link" | "copy" | "demo");
-            let what = if input || neighbor_of(&c, theirs).is_some() || library_of(&c, theirs) { what.clone() } else { qualified_listener(&pre, &what) };
+            // A live source's news (`stream:NAME`) is heard by the name it was opened with.
+            let source = what.starts_with("stream:");
+            let what = if input || source || neighbor_of(&c, theirs).is_some() || library_of(&c, theirs) { what.clone() } else { qualified_listener(&pre, &what) };
             c.handlers.entry(what).or_default().push(f);
             // Listening to every frame is what keeps them coming: the render
             // is told, and woken if it was at rest.
@@ -1374,6 +1427,122 @@ impl LuauScript {
             Ok(())
         })?)?;
         g.set("sound", sound)?;
+
+        // Live pictures (`image … = from t` with the text `stream:NAME`), with `services: "stream"`:
+        // frames from a program's output, a local socket or a file of frames, painted as they come
+        // without passing through here. The logic opens and closes them and hears how they are:
+        //     stream.open("view", { connect = "127.0.0.1:47011" })   -- or "unix:/path"
+        //     stream.open("cam", { spawn = { "ffmpeg", "-i", "x.mp4", "-f", "mjpeg", "-" } })
+        //     stream.open("clip", { file = "clip.mjpeg", fps = 15, loop = true })
+        //     stream.push("still", jpeg_bytes)   stream.close("view")   stream.info("view")
+        //     on("stream:view", function(e) … e.state, e.width, e.height, e.error … end)
+        let stream = lua.create_table()?;
+        let (c, to_logic) = (self.c.clone(), self.to_logic.clone());
+        let stream_folder = std::path::Path::new(&self.logic).parent().map(std::path::Path::to_owned).unwrap_or_default();
+        let teller = move |name: &str| -> Box<dyn Fn(SysValue) + Send + Sync> {
+            let (to_logic, what) = (Mutex::new(to_logic.clone()), format!("stream:{name}"));
+            Box::new(move |v| {
+                let _ = to_logic.lock().unwrap().send(Event::Data(what.clone(), v));
+            })
+        };
+        let tell = teller.clone();
+        stream.set("open", lua.create_function(move |_, (name, how): (String, Table)| {
+            check_service_permission(&c, "stream", false)?;
+            let err = |m: String| mlua::Error::runtime(format!("stream.open(\"{name}\"): {m}"));
+            let connect: Option<String> = how.get("connect")?;
+            let spawn: Option<Vec<String>> = how.get("spawn")?;
+            let file: Option<String> = how.get("file")?;
+            if [connect.is_some(), spawn.is_some(), file.is_some()].iter().filter(|x| **x).count() != 1 {
+                return Err(err("say where its frames come from, one of `connect`, `spawn` or `file`".into()));
+            }
+            let colour = match (how.get::<Option<String>>("colour")?.as_deref(), how.get::<Option<String>>("range")?.as_deref()) {
+                (None, None) => None,
+                (c, r) => Some(crate::stream::Colour {
+                    hd: match c {
+                        None | Some("bt709") => true,
+                        Some("bt601") => false,
+                        Some(o) => return Err(err(format!("colour is \"bt709\" or \"bt601\", not \"{o}\""))),
+                    },
+                    full: match r {
+                        None | Some("limited") => false,
+                        Some("full") => true,
+                        Some(o) => return Err(err(format!("range is \"limited\" or \"full\", not \"{o}\""))),
+                    },
+                }),
+            };
+            let feed = if let Some(to) = connect {
+                let wait = Duration::from_secs_f64(how.get::<Option<f64>>("wait")?.unwrap_or(5.0).clamp(0.0, 600.0));
+                stream_dial(&to, wait).map_err(err)?
+            } else if let Some(command) = spawn {
+                let Some((program, args)) = command.split_first() else { return Err(err("`spawn` names a program: { \"prog\", \"arg\", … }".into())) };
+                check_command_permission(&c, program, args)?;
+                let answers = how.get::<Option<bool>>("answers")?.unwrap_or(false);
+                let cwd = working_folder(&stream_folder, Some(&how));
+                let mut launch = std::process::Command::new(program_in(program, &cwd));
+                crate::child_env(&mut launch);
+                launch.args(args).current_dir(&cwd).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+                launch.stdin(if answers { std::process::Stdio::piped() } else { std::process::Stdio::null() });
+                crate::platform::die_with_parent(&mut launch);
+                crate::platform::apart(&mut launch);
+                let t0 = Instant::now();
+                let started = launch.spawn();
+                if let Some(l) = &mut c.lock().unwrap().deadline {
+                    *l += t0.elapsed();
+                }
+                let mut child = started.map_err(|e| err(format!("cannot run '{program}': {e}")))?;
+                crate::platform::tie_to_us(&child);
+                let read: Box<dyn std::io::Read + Send> = Box::new(child.stdout.take().expect("piped"));
+                let answer = child.stdin.take().map(|w| Box::new(w) as Box<dyn std::io::Write + Send>);
+                let child = Arc::new(Mutex::new(Some(child)));
+                CHILDREN.lock().unwrap().push(child.clone());
+                let cut: Box<dyn FnOnce() + Send> = Box::new(move || {
+                    if let Some(mut h) = child.lock().unwrap().take() {
+                        let _ = h.kill();
+                        let _ = h.wait();
+                    }
+                });
+                crate::stream::Feed::Connection { read, answer, cut: Some(cut) }
+            } else {
+                let file = file.unwrap_or_default();
+                let clean = !file.is_empty() && file.split('/').all(|t| !t.is_empty() && t != ".." && t != ".");
+                if !clean || file.starts_with('/') {
+                    return Err(err(format!("\"{file}\" has to be a file in this logic's folder, or in one inside it")));
+                }
+                let data = std::fs::read(stream_folder.join(&file)).map_err(|e| err(format!("{file}: {e}")))?;
+                let fps = how.get::<Option<f32>>("fps")?.unwrap_or(30.0);
+                if !(fps > 0.0 && fps <= 240.0) {
+                    return Err(err(format!("fps from above 0 to 240, not {fps}")));
+                }
+                crate::stream::Feed::File { data, fps, looping: how.get::<Option<bool>>("loop")?.unwrap_or(false) }
+            };
+            crate::stream::open(&name, crate::stream::Opening { feed, colour, tell: tell(&name) }).map_err(err)?;
+            let mut c = c.lock().unwrap();
+            if !c.streams.contains(&name) {
+                c.streams.push(name);
+            }
+            Ok(())
+        })?)?;
+        let c = self.c.clone();
+        stream.set("push", lua.create_function(move |_, (name, bytes): (String, mlua::LuaString)| {
+            check_service_permission(&c, "stream", false)?;
+            let data = crate::text::picture_bytes(&bytes.as_bytes());
+            crate::stream::push(&name, data, || teller(&name)).map_err(|e| mlua::Error::runtime(format!("stream.push(\"{name}\"): {e}")))?;
+            let mut c = c.lock().unwrap();
+            if !c.streams.contains(&name) {
+                c.streams.push(name);
+            }
+            Ok(())
+        })?)?;
+        let c = self.c.clone();
+        stream.set("close", lua.create_function(move |_, name: String| {
+            c.lock().unwrap().streams.retain(|n| *n != name);
+            Ok(crate::stream::close(&name))
+        })?)?;
+        stream.set("info", lua.create_function(move |lua, name: String| match crate::stream::info(&name) {
+            Some(v) => value_to_lua(lua, &v),
+            None => Ok(Value::Nil),
+        })?)?;
+        g.set("stream", stream)?;
 
         // A game controller, with `services: "gamepad"`: `pad(1)` is how the
         // first one is right now —`{ name, lx, ly, rx, ry, lt, rt, a, b, x, y,
@@ -2160,7 +2329,12 @@ impl Script for LuauScript {
                     return self.spread_service(alias, &value);
                 }
                 let Some(lua) = &self.lua else { return };
-                let listeners = self.c.lock().unwrap().watchers.get(&name).cloned().unwrap_or_default();
+                // A live source's news goes to its `on("stream:NAME", …)`.
+                let listeners = if name.starts_with("stream:") {
+                    self.c.lock().unwrap().handlers.get(&name).cloned().unwrap_or_default()
+                } else {
+                    self.c.lock().unwrap().watchers.get(&name).cloned().unwrap_or_default()
+                };
                 match value_to_lua(lua, &value) {
                     Ok(v) => listeners.iter().for_each(|f| self.call_handler(f, v.clone())),
                     Err(e) => eprintln!("logic  · {e}"),
