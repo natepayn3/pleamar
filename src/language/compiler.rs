@@ -947,6 +947,9 @@ pub fn compile<'a>(tree: &'a [Entry], files: &'a [String], dirs: &'a [std::path:
             o.e.paint(Instr::Transform(Some(t.clone())));
             o.under.push(t);
             o.later_copy = o.e.surfaces.get(k).is_some_and(|s| s.instance > 0);
+            if o.later_copy {
+                o.twin_follows_early(&this_pass);
+            }
             o.group(this_pass.clone().into_iter());
             o.later_copy = false;
             o.zparents.pop();
@@ -2280,6 +2283,32 @@ impl<'a> Compiler<'a> {
         self.twins.insert(own, t);
         self.twin_bound(&mark);
         t
+    }
+
+    /// Before a monitor's copy other than the first is drawn: the properties its loose
+    /// `follow`s write get the copy's own now (`twin_for_follow`), not when the `follow` is
+    /// reached. What the copy read of them before —a zone written above the `follow`— read
+    /// the scene's, which only the first copy follows: on the second monitor
+    /// `zone box tab { active: vis.$screen > 0.5 }` written above
+    /// `follow vis.$screen = if(edge.hover > 0.5, 1, 0)` never came out (#182).
+    fn twin_follows_early(&mut self, entries: &[&Entry]) {
+        let quiet = self.unwatched.replace(true);
+        for e in entries {
+            let Entry::Node(n) = e else { continue };
+            let mut c = Cur::new(&n.head, n.line, n.col);
+            if !c.word("follow") {
+                continue;
+            }
+            let Ok(local) = c.id("a property name") else { continue };
+            let name = self.global(&local);
+            if self.twin_of(&name).is_some() {
+                continue;
+            }
+            if let Some(p) = self.props.get(&name).copied() {
+                self.twin_for_follow(p);
+            }
+        }
+        self.unwatched.set(quiet);
     }
 
     /// Whether the scene has a surface copied per monitor (`screens: each`).

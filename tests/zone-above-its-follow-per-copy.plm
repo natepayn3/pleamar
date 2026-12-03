@@ -1,0 +1,17 @@
+language 0.1
+// pleamar#182: a zone written above the `follow` it reads. On the second monitor it read the
+// scene's `vis.1`, which only the first copy follows, and the tab never came out there.
+scene ZoneAboveItsFollow {
+    surface { screens: each max 2; anchor: top_left; margin: 0 }
+    fact desk_open = false
+    zone box edge { at: screen.width - 5, 400; size: 10, 200 }
+    zone box tab { at: screen.width - 17, 400; size: 34, 81; cursor: pointer; active: vis.$screen > 0.5 and not desk_open }
+    prop vis.0 = 0 ~calm
+    prop vis.1 = 0 ~calm
+    prop hold.0 = 0 ~calm
+    prop hold.1 = 0 ~calm
+    follow hold.$screen = if(max(edge.hover, tab.hover) > 0.5, 1, 0)
+    follow vis.$screen = if(hold.$screen > 0.3 and not desk_open, 1, 0)
+    event open_desk ->
+    on press tab { emit open_desk }
+}

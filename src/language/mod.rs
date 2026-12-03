@@ -1451,6 +1451,30 @@ scene W {
     }
 
     #[test]
+    fn a_zone_above_the_follow_it_reads_reads_its_copys_own() {
+        // pleamar#182: on the second monitor the tab, written above `follow vis.$screen`,
+        // read the scene's `vis.1`, never followed there, and never came out.
+        let (scene, _) = super::read_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/zone-above-its-follow-per-copy.plm")).unwrap();
+        let facts: Vec<f32> = scene.facts.iter().map(|(_, v)| *v).collect();
+        for copy in 0..2 {
+            let mut props: Vec<Animated> = scene.props.iter().map(|(_, x, _)| Animated::at(*x, Spring::LIVELY)).collect();
+            let hover = |id: &str| scene.zone_springs.iter().find(|(z, _, _)| scene.zones[z.0 as usize].id == id).unwrap_or_else(|| panic!("no zone {id}")).1;
+            props[hover(&format!("edge#screen{copy}")).0 as usize].x = 1.0;
+            for _ in 0..4 {
+                for b in &scene.behaviors {
+                    if let Behavior::Bind { prop, to } | Behavior::Follow { prop, to } = b {
+                        let v = to.eval(Ctx { props: &props, facts: &facts, seen: None });
+                        props[prop.0 as usize].x = v;
+                    }
+                }
+            }
+            let active = |id: &str| scene.zones.iter().find(|z| z.id == id).unwrap_or_else(|| panic!("no zone {id}")).active.eval(Ctx { props: &props, facts: &facts, seen: None });
+            let other = 1 - copy;
+            assert_eq!((active(&format!("tab#screen{copy}")), active(&format!("tab#screen{other}"))), (1.0, 0.0), "the pointer on copy {copy}'s edge: its tab, and only its");
+        }
+    }
+
+    #[test]
     fn a_chain_of_lets_from_the_screen_is_computed_once_per_copy() {
         let (scene, _) = super::read_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chained-lets-per-screen.plm")).unwrap();
         // Each link names the previous one twice: substituted, the last one was
