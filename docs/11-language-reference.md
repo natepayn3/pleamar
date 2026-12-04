@@ -429,6 +429,61 @@ tells two phones through KDE Connect apart where `player` cannot.
 goes back to that default. The choice is the process's, not the scene's.
 `playerctld` is left out: it only mirrors another player.
 
+**A video.** `video` plays a video file inside the scene: its pictures are an
+image like any other, so it is drawn, clipped, rounded, faded and put under
+glass like one, and its sound goes out with the scene's own. The logic opens it
+and drives it; the scene shows it with no logic at all:
+
+```plm
+scene Player {
+    surface { size: 660, 420; kind: window; title: "Player" }
+    permissions { services: "video", "video.*" }
+    service video as v { picture: text; playing: bool; position: number; duration: number }
+    image screen = from v.picture, 640, 360
+    box { from: 0, 0; size: 660, 420; color: #101418 }
+    image screen { at: 10, 10; size: 640, 360 }
+    box { from: 10, 384; size: 640 * v.position / max(v.duration, 1), 4; corner: 2; color: #9ed6bd }
+    zone box screen_hit { from: 10, 10; size: 640, 360; cursor: pointer }
+    event toggle ->
+    on press screen_hit { emit toggle }
+}
+```
+
+```lua
+sys.call("video.open", "/home/me/Videos/film.mkv", 640, 360)
+on("toggle", function() sys.call("video.toggle") end)
+```
+
+`sys.call("video.open", path, width, height)` opens it and plays it; the size
+is the largest its pictures are decoded at (fitted, the same shape, never
+bigger than the video's own; without it, 1920 × 1080), and asking for the box
+it is drawn in is what keeps it cheap: a 4K video shown at 640 × 360 is decoded
+at 640 × 360. Then `video.play`, `video.pause`, `video.toggle`, `video.seek`
+(seconds, exact to the picture), `video.volume` (0 to 1, up to 4), `video.mute`
+and `video.loop` (`true` or `false`; without one, the other), `video.speed`
+(0.25 to 4, the sound at the same pitch), `video.audio` (a sound track, from 0),
+`video.subtitle` (from 0, or -1 for none: drawn into the picture; only subtitles
+in words, not the pictures of words a DVD has), and `video.close`.
+It reports `picture` (what `image … = from` shows; empty until the first one),
+`path`, `loaded`, `playing`, `ended`, `position` and `duration` in seconds,
+`width` and `height` (the video's own), `has_sound`, `volume`, `muted`,
+`looping`, `speed`, `audio_tracks` with the `audio_track` playing and its
+`audio_name`, `subtitles` (how many it can show) with the `subtitle` shown (-1:
+none) and its `subtitle_name`, and `error` (why it could not be opened, or empty).
+
+The sound is the clock: a picture is shown when what the mixer has played
+reaches it, so the two keep together. A video with no sound, or one whose sound
+is not being heard (no sound server, `sound.stop`), keeps time by the wall clock.
+Paused, its sound is let go and decoded again from there when it plays. Decoding is ffmpeg's, run as a program
+(`ffmpeg` and `ffprobe` on the `PATH`): without them `video.open` answers with
+`error` and nothing else changes. The card decodes it where it can —CUDA, then
+VA-API, each tried on one picture of the file, then the processor— and makes it
+smaller there; each picture goes to the render as the decoder made it (NV12),
+as the live picture `stream:video` (`picture` names it), and is made colour on
+the card. `PLEAMAR_VIDEO_DECODER=cuda`, `vaapi` or `cpu` chooses. One video per
+program: a second `open` takes the place of the first; a logic's own
+`stream.open("video", …)` would take the place of its pictures.
+
 **Saying goodbye.** `session` is commands only —it reports nothing— and it is
 what a desktop needs to close itself: `sys.call("session.lock")`, `"suspend"`,
 `"logout"`, `"reboot"`, `"poweroff"`, behind `services: "session.*"`. The
@@ -2373,7 +2428,7 @@ fact_types: number bool
 model: list
 path: move line curve close for repeat
 documented: translations surface permissions model service spring prop pose fact event text image figure font particles shader blur lens measure let zone body ellipse box arc line path input clip group popup component children repeat for row grid windows window terminal pages column space between hints layer on every blink wave spin follow look ripple gesture posture import scene library include part language
-services: clock clock.seconds audio audio.level microphone battery brightness network bluetooth media window thumbnails workspaces apps tray notifications notification_history polkit
+services: clock clock.seconds audio audio.level microphone battery brightness network bluetooth media window thumbnails video workspaces apps tray notifications notification_history polkit
 services.clock: hour minute second day month year weekday time date
 services.clock.seconds: hour minute second day month year weekday time date
 services.audio: volume muted input input_muted outputs inputs apps
@@ -2386,6 +2441,7 @@ services.bluetooth: present powered discovering devices pairing pairing_id pairi
 services.media: playing title artist album length position rate can_seek art player players
 services.window: title class monitor fullscreen maximized list
 services.thumbnails: list capturing
+services.video: picture path loaded playing ended position duration width height has_sound volume muted looping speed audio_tracks audio_track audio_name subtitles subtitle subtitle_name error
 services.workspaces: active list
 services.apps: list
 services.tray: list

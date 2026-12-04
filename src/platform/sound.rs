@@ -93,8 +93,6 @@ pub struct Tone {
 /// with `push` and taken by the mixer as it sounds. What it has taken is `played`:
 /// the clock of whatever goes with it (a video's pictures). When nothing has come
 /// in time it is silent, and goes on from where it was when more comes.
-/// (Nothing feeds one yet: see `feed`.)
-#[allow(dead_code)]
 pub struct Feed {
     rate: u32,
     ring: Mutex<std::collections::VecDeque<i16>>,
@@ -105,7 +103,6 @@ pub struct Feed {
     closed: std::sync::atomic::AtomicBool,
 }
 
-#[allow(dead_code)]
 impl Feed {
     /// Hands over frames (left, right, left, right…); answers how many it took,
     /// fewer than given when it is full (the rest are to be given again later).
@@ -228,9 +225,8 @@ pub fn tone(t: &Tone, how: How) -> u32 {
 }
 
 /// A sound that arrives as it plays, at `rate` (two channels): answers its number, to stop it
-/// by, and where to hand it its samples. It holds up to `seconds` of them. Nothing calls it
-/// yet: it is what a video's sound will be played with, and what keeps its pictures in time.
-#[allow(dead_code)]
+/// by, and where to hand it its samples. It holds up to `seconds` of them. A video's sound
+/// is played with it (`video`), and what it has played keeps its pictures in time.
 pub fn feed(rate: u32, seconds: f32, how: How) -> (u32, Arc<Feed>) {
     let f = Arc::new(Feed {
         rate: rate.clamp(1000, 384_000),

@@ -149,6 +149,8 @@ fn start_service(from: &str, name: &str, notify: Box<dyn Fn(SysValue) + Send>) -
         "notification_history" => return notifications::history(notify),
         "tray" => return tray::service(notify),
         "thumbnails" => return thumbnails::service(notify),
+        #[cfg(target_os = "linux")]
+        "video" => return video::service(notify),
         "gamepad" => return gamepad::service(notify),
         _ => {}
     }
@@ -249,6 +251,10 @@ pub fn command(from: &str, name: &str, args: &[SysValue]) -> Result<(), String> 
     #[cfg(target_os = "linux")]
     if name.starts_with("thumbnails.") {
         return thumbnails::command(name, args);
+    }
+    #[cfg(target_os = "linux")]
+    if name.starts_with("video.") {
+        return video::command(name, args);
     }
     #[cfg(target_os = "linux")]
     if hyprland::is_present() && std::env::var_os("PLEAMAR_GENERIC").is_none() {
@@ -1862,6 +1868,9 @@ mod compositor;
 mod thumbnails;
 #[cfg(target_os = "linux")]
 mod capture;
+/// A video played in the scene: `video`, its pictures shown as the live source `stream:video`.
+#[cfg(target_os = "linux")]
+mod video;
 #[cfg(target_os = "linux")]
 pub use thumbnails::Frame as ThumbnailFrame;
 /// A frame kept in memory, by the name that `image … = from` was given: a

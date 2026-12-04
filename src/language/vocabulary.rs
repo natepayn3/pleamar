@@ -143,6 +143,7 @@ pub const SERVICES: &[(&str, &[&str])] = &[
     ("media", &["playing", "title", "artist", "album", "length", "position", "rate", "can_seek", "art", "player", "players"]),
     ("window", &["title", "class", "monitor", "fullscreen", "maximized", "list"]),
     ("thumbnails", &["list", "capturing"]),
+    ("video", &["picture", "path", "loaded", "playing", "ended", "position", "duration", "width", "height", "has_sound", "volume", "muted", "looping", "speed", "audio_tracks", "audio_track", "audio_name", "subtitles", "subtitle", "subtitle_name", "error"]),
     ("workspaces", &["active", "list"]),
     ("apps", &["list"]),
     ("tray", &["list"]),
