@@ -1146,7 +1146,9 @@ pub fn run(
                     let swapping = crate::clock::now();
                     let swapping_real = std::time::Instant::now();
                     crate::platform::release_memory();
-                    crate::platform::CURSOR_WANTED.store(fresh.wants_cursor, std::sync::atomic::Ordering::Relaxed);
+                    //  A `hints` wants it too: which copy to walk is the one under the pointer, and
+                    //  that is only known if the desktop is asked (Hyprland, pleamar-wm).
+                    crate::platform::CURSOR_WANTED.store(fresh.wants_cursor || !fresh.hints.is_empty(), std::sync::atomic::Ordering::Relaxed);
                     // The properties with the same name survive the change. Found by name in
                     // a table: looked for along the old list, a scene of 57 000 properties
                     // compared names three billion times, and its window stood still ten
@@ -2799,7 +2801,19 @@ pub fn run(
                     let mine = key_surface.is_some_and(|s| surf == Some(s));
                     //  The sheet of that copy with the pointer in it: the bounds the compositor
                     //  put the surface at, so no notion of focus or of a monitor number is needed.
-                    let here = pointer.is_some_and(|(x, y)| {
+                    //  The monitor the pointer is on: the compositor tells it on every move
+                    //  (`Cursor`, with each monitor's place), so it is known even while the pointer
+                    //  is over a window and not over this scene. Each copy says which monitor it is
+                    //  by name (`screen.<instance>.name`), which is how the two are told apart.
+                    let under = cursor.as_ref().and_then(|(p, ms)| {
+                        ms.iter().find(|(_, r)| p.0 >= r[0] as f32 && p.0 < (r[0] + r[2]) as f32 && p.1 >= r[1] as f32 && p.1 < (r[1] + r[3]) as f32).map(|(n, _)| n.as_str())
+                    });
+                    let here = under.is_some_and(|name| {
+                        surf.is_some_and(|s| {
+                            let inst = scene.surfaces[s].instance;
+                            scene.texts.iter().position(|t| t.0 == format!("screen.{inst}.name")).and_then(|i| texts.get(i)).is_some_and(|its| its == name)
+                        })
+                    }) || pointer.is_some_and(|(x, y)| {
                         surf.is_some_and(|s| {
                             sheets.iter().filter(|l| l.view.surface == s && l.view.popup.is_none()).any(|l| {
                                 let v = l.view.bounds();
@@ -2807,6 +2821,7 @@ pub fn run(
                             })
                         })
                     });
+                    eprintln!("hints try copy {h} surf {:?} inst {:?} n {n} mine {mine} here {here} under {under:?} cursor {:?} ptr {:?}", surf, surf.map(|s| scene.surfaces[s].instance), cursor, pointer);
                     best = crate::hint::prefer_walked(best, n, h, mine, here);
                 }
                 match best {
