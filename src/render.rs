@@ -2821,7 +2821,6 @@ pub fn run(
                             })
                         })
                     });
-                    eprintln!("hints try copy {h} surf {:?} inst {:?} n {n} mine {mine} here {here} under {under:?} cursor {:?} ptr {:?}", surf, surf.map(|s| scene.surfaces[s].instance), cursor, pointer);
                     best = crate::hint::prefer_walked(best, n, h, mine, here);
                 }
                 match best {
