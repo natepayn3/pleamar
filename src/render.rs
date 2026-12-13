@@ -2803,12 +2803,18 @@ pub fn run(
                     //  put the surface at, so no notion of focus or of a monitor number is needed.
                     //  The monitor the pointer is on: the compositor tells it on every move
                     //  (`Cursor`, with each monitor's place), so it is known even while the pointer
-                    //  is over a window and not over this scene. Each copy says which monitor it is
-                    //  by name (`screen.<instance>.name`), which is how the two are told apart.
-                    let under = cursor.as_ref().and_then(|(p, ms)| {
-                        ms.iter().find(|(_, r)| p.0 >= r[0] as f32 && p.0 < (r[0] + r[2]) as f32 && p.1 >= r[1] as f32 && p.1 < (r[1] + r[3]) as f32).map(|(n, _)| n.as_str())
-                    });
-                    let here = under.is_some_and(|name| {
+                    //  is over a window and not over this scene. A desktop that cannot say where
+                    //  the pointer is says which monitor is focused instead, which on a session
+                    //  whose focus follows the pointer is the same answer (Umbriel). Each copy
+                    //  says which monitor it is by name (`screen.<instance>.name`), which is how
+                    //  the two are told apart.
+                    let under: Option<String> = cursor
+                        .as_ref()
+                        .and_then(|(p, ms)| {
+                            ms.iter().find(|(_, r)| p.0 >= r[0] as f32 && p.0 < (r[0] + r[2]) as f32 && p.1 >= r[1] as f32 && p.1 < (r[1] + r[3]) as f32).map(|(n, _)| n.clone())
+                        })
+                        .or_else(crate::platform::pointer_monitor);
+                    let here = under.as_deref().is_some_and(|name| {
                         surf.is_some_and(|s| {
                             let inst = scene.surfaces[s].instance;
                             scene.texts.iter().position(|t| t.0 == format!("screen.{inst}.name")).and_then(|i| texts.get(i)).is_some_and(|its| its == name)

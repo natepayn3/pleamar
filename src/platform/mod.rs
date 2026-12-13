@@ -1710,18 +1710,34 @@ pub fn card_backdrops_allowed() -> bool {
 /// desktop (`cursor.x`): the render says so every time a scene arrives.
 pub static CURSOR_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The monitor someone is working on, by name, for the desktops that say it
+/// that way instead of by a position: Umbriel keeps the output the pointer is
+/// on focused (`follows_mouse`), and its workspaces say which one that is. A
+/// `hints` takes it as the pointer's monitor when no position arrives, which is
+/// what makes the walk open on the monitor someone is looking at there.
+pub static POINTER_MONITOR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The named monitor, when a desktop said it (see `POINTER_MONITOR`).
+pub fn pointer_monitor() -> Option<String> {
+    POINTER_MONITOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 /// Where the mouse is when it is not over us. Wayland does not tell a surface
 /// that —on purpose—, so it is asked of whoever knows: Hyprland, through its
 /// socket, about thirty times a second; pleamar-wm, through the `cursor.sock`
 /// of its session, which says it as it moves. Only while a scene wants it. It
-/// reaches the render as `ToRender::Cursor` when it moves. Elsewhere nothing
-/// arrives, and `cursor.x` is only known over the scene, like `pointer.x`.
+/// reaches the render as `ToRender::Cursor` when it moves. Umbriel says it as
+/// a monitor instead (`POINTER_MONITOR`), and elsewhere it is only known over
+/// the scene, like `pointer.x`.
 pub fn watch_cursor(to_render: std::sync::mpsc::Sender<crate::scene::ToRender>) {
     #[cfg(target_os = "linux")]
     if hyprland::is_present() && std::env::var_os("PLEAMAR_GENERIC").is_none() {
         hyprland::watch_cursor(to_render);
     } else if let Some(dir) = std::env::var("PLEAMAR_SOCKETS").ok().filter(|d| std::path::Path::new(&format!("{d}/cursor.sock")).exists()) {
         session_cursor(dir, to_render);
+    } else if umbriel::is_present() {
+        // No position to be had: the focused output is as close as it comes.
+        umbriel::watch_focus();
     }
     #[cfg(not(target_os = "linux"))]
     let _ = to_render;

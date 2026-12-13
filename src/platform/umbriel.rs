@@ -1,11 +1,13 @@
 //! Umbriel, through its own command line: `umbriel subscribe` keeps a
 //! connection open and prints, as one JSON line, what changed.
 //!
-//! It is here for one thing the wayland protocols cannot say: how many windows
-//! a workspace holds. `ext-workspace` (the generic path in `compositor`) names
-//! the workspaces and says which one is active on each monitor, but not how
-//! full each one is; Umbriel's IPC does, and a bar that draws a mark per
-//! window needs it.
+//! It is here for two things the wayland protocols cannot say: how many windows
+//! a workspace holds, and which monitor someone is on. `ext-workspace` (the
+//! generic path in `compositor`) names the workspaces and says which one is
+//! active on each monitor, but not how full each one is; Umbriel's IPC does, and
+//! a bar that draws a mark per window needs it. And Umbriel keeps the output the
+//! pointer is on focused (`follows_mouse`), so the focused workspace's output is
+//! the monitor the pointer is on, which is what a `hints` walks (`POINTER_MONITOR`).
 
 use super::SysValue;
 use std::io::{BufRead, BufReader};
@@ -51,6 +53,19 @@ fn reported(line: &str) -> Option<SysValue> {
 }
 
 fn workspaces(data: &serde_json::Value) -> SysValue {
+    // The output whose workspace is focused: on a session whose focus follows
+    // the pointer, the monitor someone is on. It is what a `hints` walks by
+    // when no position of the pointer arrives.
+    if let Some(name) = data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|w| w["focused"].as_bool() == Some(true))
+        .and_then(|w| w["output"].as_str())
+        .filter(|o| !o.is_empty())
+    {
+        *super::POINTER_MONITOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_owned());
+    }
     let mut list: Vec<(i64, SysValue)> = data
         .as_array()
         .into_iter()
@@ -91,45 +106,78 @@ pub fn service(name: &str, notify: Box<dyn Fn(SysValue) + Send>) -> bool {
     if name != "workspaces" || !is_present() {
         return false;
     }
-    let Ok(mut child) = subscribe() else { return false };
+    let Some(child) = subscribe().ok() else { return false };
     std::thread::Builder::new()
         .name("umbriel·workspaces".into())
-        .spawn(move || {
-            let mut last = String::new();
-            let mut wait = 1u64;
-            loop {
-                if let Some(out) = child.stdout.take() {
-                    for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        let Some(value) = reported(&line) else { continue };
-                        // It answered: the next time it goes, the wait starts short again.
-                        wait = 1;
-                        let fingerprint = format!("{value:?}");
-                        if fingerprint != last {
-                            last = fingerprint;
-                            notify(value);
-                        }
+        .spawn(move || follow(child, Some(notify)))
+        .is_ok()
+}
+
+/// The focused output, for a scene that wants to know where the pointer is and
+/// has no bar asking for the workspaces: it is the monitor the pointer is on
+/// (`follows_mouse`), so the walk opens on the one someone is looking at.
+pub fn watch_focus() {
+    if !is_present() {
+        return;
+    }
+    let Some(child) = subscribe().ok() else { return };
+    let _ = std::thread::Builder::new().name("umbriel·focus".into()).spawn(move || follow(child, None));
+}
+
+/// Reads what the subscription prints until the end, for as long as the session
+/// lasts. `notify` is who waits for the workspaces (`None`: only the focused
+/// output is kept, which is every line anyway).
+fn follow(mut child: Child, notify: Option<Box<dyn Fn(SysValue) + Send>>) {
+    let mut last = String::new();
+    let mut wait = 1u64;
+    loop {
+        if let Some(out) = child.stdout.take() {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let Some(value) = reported(&line) else { continue };
+                // It answered: the next time it goes, the wait starts short again.
+                wait = 1;
+                let fingerprint = format!("{value:?}");
+                if fingerprint != last {
+                    last = fingerprint;
+                    if let Some(who) = &notify {
+                        who(value);
                     }
                 }
-                let _ = child.wait();
-                // Umbriel went (the session restarted, say): wait for it
-                // again, less and less often, but never keep the old answer
-                // on screen as if it were the current one.
-                std::thread::sleep(std::time::Duration::from_secs(wait));
-                wait = (wait * 2).min(30);
-                // `umbriel` not there for a moment (an update, say): tried again later, not given up on.
-                let Ok(next) = subscribe() else { continue };
-                child = next;
             }
-        })
-        .is_ok()
+        }
+        let _ = child.wait();
+        // Umbriel went (the session restarted, say): wait for it
+        // again, less and less often, but never keep the old answer
+        // on screen as if it were the current one.
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        wait = (wait * 2).min(30);
+        // `umbriel` not there for a moment (an update, say): tried again later, not given up on.
+        let Ok(next) = subscribe() else { continue };
+        child = next;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Which monitor is focused is one for the whole session, and the tests run side by side:
+    /// the ones that read it take turns.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn the_focused_output_is_the_monitor_someone_is_on() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // One workspace active on each monitor, the pointer over the second: Umbriel keeps that
+        // one focused, and that is what a `hints` walks by when no position arrives.
+        let line = r#"{"data":[{"active":true,"focused":false,"id":"DP-3:1","index":1,"name":"1","output":"DP-3","window_count":0},{"active":true,"focused":true,"id":"HDMI-A-1:1","index":1,"name":"1","output":"HDMI-A-1","window_count":0}],"event":"workspaces"}"#;
+        assert!(reported(line).is_some(), "the workspaces line is read");
+        assert_eq!(crate::platform::pointer_monitor().as_deref(), Some("HDMI-A-1"));
+    }
+
     #[test]
     fn the_report_counts_the_windows_umbriel_says() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let line = r#"{"data":[{"active":true,"focused":true,"id":"DP-3:1","index":1,"name":"1","output":"DP-3","window_count":2},{"active":false,"focused":false,"id":"DP-3:2","index":2,"name":"2","output":"DP-3","window_count":0}],"event":"workspaces"}"#;
         let report = format!("{:?}", reported(line).expect("the workspaces line is read"));
         assert!(report.contains(r#"("id", Num(1.0)), ("name", Text("1")), ("windows", Num(2.0)), ("monitor", Text("DP-3")), ("active", Bool(true))"#), "{report}");
