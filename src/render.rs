@@ -1148,7 +1148,8 @@ pub fn run(
                     crate::platform::release_memory();
                     //  A `hints` wants it too: which copy to walk is the one under the pointer, and
                     //  that is only known if the desktop is asked (Hyprland, pleamar-wm).
-                    crate::platform::CURSOR_WANTED.store(fresh.wants_cursor || !fresh.hints.is_empty(), std::sync::atomic::Ordering::Relaxed);
+                    //  With a single one there is nothing to choose, and each move would wake the render.
+                    crate::platform::CURSOR_WANTED.store(fresh.wants_cursor || fresh.hints.len() > 1, std::sync::atomic::Ordering::Relaxed);
                     // The properties with the same name survive the change. Found by name in
                     // a table: looked for along the old list, a scene of 57 000 properties
                     // compared names three billion times, and its window stood still ten
@@ -1831,9 +1832,10 @@ pub fn run(
                     None => eprintln!("render · I don't know the gesture '{name}'"),
                 },
                 // The mouse moving anywhere is someone there: for `idle`, it counts
-                // as much as moving it over the scene.
+                // as much as moving it over the scene. Only where the scene names
+                // `cursor`: asked for a `hints` to choose its copy, it is no touch.
                 ToRender::Cursor(at, monitors) => {
-                    if cursor.as_ref().is_some_and(|c| c.0 != at) {
+                    if scene.wants_cursor && cursor.as_ref().is_some_and(|c| c.0 != at) {
                         last_activity = crate::clock::now();
                     }
                     cursor = Some((at, monitors));

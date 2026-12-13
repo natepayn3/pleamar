@@ -117,11 +117,16 @@ pub fn service(name: &str, notify: Box<dyn Fn(SysValue) + Send>) -> bool {
 /// has no bar asking for the workspaces: it is the monitor the pointer is on
 /// (`follows_mouse`), so the walk opens on the one someone is looking at.
 pub fn watch_focus() {
-    if !is_present() {
-        return;
-    }
-    let Some(child) = subscribe().ok() else { return };
-    let _ = std::thread::Builder::new().name("umbriel·focus".into()).spawn(move || follow(child, None));
+    let _ = std::thread::Builder::new().name("umbriel·focus".into()).spawn(|| loop {
+        // Only once a scene wants it: every scene comes through here, and most do not.
+        // And `umbriel` not there for a moment is tried again, as `follow` does.
+        if super::CURSOR_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(child) = subscribe() {
+                return follow(child, None);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    });
 }
 
 /// Reads what the subscription prints until the end, for as long as the session
