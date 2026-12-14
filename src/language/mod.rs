@@ -777,6 +777,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A component's text with holes that also has a translation: the holes are filled in each
+    /// language. They were drawn as written (`Add pictures to {folder}`), because the translated
+    /// version was kept only as a plain string, typed parameter or not.
+    #[test]
+    fn a_translated_text_with_holes_passed_to_a_component_keeps_its_holes() {
+        use crate::scene::{Content, Instr};
+        let path = std::env::temp_dir().join(format!("pleamar-slot-translated-{}.plm", std::process::id()));
+        std::fs::write(&path, r#"language 0.15
+scene S {
+    surface { size: 200, 60; kind: window }
+    text folder = "~/Pictures"
+    component Typed(s: text) { text s { at: 4, 10; size: 12; color: #ffffff } }
+    component Untyped(s) { text s { at: 4, 30; size: 12; color: #ffffff } }
+    Typed("Add pictures to {folder}")
+    Untyped("Add pictures to {folder}")
+    translations es { "Add pictures to {folder}" = "Añade imágenes a {folder}" }
+}
+"#).unwrap();
+        let (scene, _) = super::read_file(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let texts: Vec<&Content> = scene.instrs.iter().filter_map(|i| if let Instr::Text { content, .. } = i { Some(content) } else { None }).collect();
+        assert_eq!(texts.len(), 2);
+        for content in texts {
+            let Content::Translated { versions, .. } = content else { panic!("not translated: {content:?}") };
+            assert!(versions.len() == 2 && versions.iter().all(|v| matches!(v, Content::Template(_))), "a version lost its holes: {versions:?}");
+        }
+    }
+
     /// Language 0.15: `image cam = stream "cam"` is a live text that says `stream:cam` and the
     /// facts the render sets for it; `hosts:` in `permissions` is read one or several to a string.
     /// A name that cannot be read as `stream.NAME.live`, or a host that is not one, is refused.

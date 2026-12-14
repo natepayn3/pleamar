@@ -7241,8 +7241,9 @@ impl<'a> Compiler<'a> {
             }
             Some("text") => match c.peek() {
                 Some(TokenKind::Str(t)) => {
-                    if let template @ Content::Template(_) = self.content_of(t, &c.tokens[c.i])? {
-                        env.contents.insert(name.clone(), template);
+                    // With holes, or translated (each language's version with its holes): what the text inside draws.
+                    if let k @ (Content::Template(_) | Content::Translated { .. }) = self.content_of(t, &c.tokens[c.i])? {
+                        env.contents.insert(name.clone(), k);
                     }
                     env.strings.insert(name.clone(), t.clone());
                     c.i += 1;
@@ -7308,8 +7309,9 @@ impl<'a> Compiler<'a> {
         match c.peek() {
             Some(TokenKind::Str(t)) => {
                 // The holes talk about the names from here, not those from inside the component.
-                if let template @ Content::Template(_) = self.content_of(t, &c.tokens[c.i])? {
-                    env.contents.insert(p.clone(), template);
+                // A translated text keeps its holes too: each language's version is a template of its own.
+                if let k @ (Content::Template(_) | Content::Translated { .. }) = self.content_of(t, &c.tokens[c.i])? {
+                    env.contents.insert(p.clone(), k);
                 }
                 env.strings.insert(p.clone(), t.clone());
                 c.i += 1;
